@@ -1,0 +1,260 @@
+"""Offline regression tests for the standard-library valuation calculator."""
+
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+
+
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "valuation_calc.py"
+spec = importlib.util.spec_from_file_location("valuation_calc", SCRIPT)
+valuation_calc = importlib.util.module_from_spec(spec)
+# Keep import-based tests from writing outside this test file's directory.
+sys.dont_write_bytecode = True
+spec.loader.exec_module(valuation_calc)
+
+
+class ValuationCalcTests(unittest.TestCase):
+    def cli(self, *args, fmt="json"):
+        result = subprocess.run(
+            [sys.executable, "-B", str(SCRIPT), *map(str, args), "--format", fmt],
+            capture_output=True, text=True, encoding="utf-8", timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        if fmt == "json":
+            payload = json.loads(result.stdout)
+            self.assertEqual(payload["model"], args[0])
+            return payload
+        return result.stdout
+
+    def rejects(self, args, message):
+        result = subprocess.run(
+            [sys.executable, "-B", str(SCRIPT), *map(str, args)],
+            capture_output=True, text=True, encoding="utf-8", timeout=10,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(message, result.stderr)
+
+    def test_roe_pb_buyback_separation(self):
+        base = self.cli("roe-pb", "--roe", 20, "--pb", 2, "--payout", 40,
+                        "--buyback-payout", 30)["base"]
+        self.assertEqual(base["payout_pct"], 40)
+        self.assertEqual(base["buyback_payout_pct"], 30)
+        self.assertEqual(base["dividend_return_pct"], 4)
+        self.assertEqual(base["buyback_return_pct"], 3)
+        self.assertEqual(base["retained_return_pct"], 6)
+        self.assertEqual(base["total_cagr_pct"], 13)
+        self.rejects(["roe-pb", "--roe", 20, "--pb", 2, "--payout", 80,
+                      "--buyback-payout", 21], "sum to <= 100")
+
+    @staticmethod
+    def history_args():
+        return ["total-return", "--mode", "history", "--years", "2",
+                "--start-profit", "100", "--end-profit", "144",
+                "--start-shares", "100", "--end-shares", "81",
+                "--start-pe", "10", "--end-pe", "12.1", "--div-cagr", "5"]
+
+    def test_total_return_history_geometric_and_buyback(self):
+        data = self.cli(*self.history_args())
+        eps_growth = (144 / 81) ** 0.5 - 1
+        expected = ((1 + eps_growth) * 1.05 * 1.1 - 1) * 100
+        additive = eps_growth * 100 + 5 + 10
+        self.assertEqual(data["buyback_contribution_pct"], 10)
+        self.assertEqual(data["profit_cagr_pct"], 20)
+        self.assertEqual(data["eps_cagr_pct"], round(eps_growth * 100, 2))
+        self.assertEqual(data["implied_total_cagr_pct"], round(expected, 2))
+        self.assertEqual(data["additive_approx_cagr_pct"], round(additive, 2))
+        self.assertNotEqual(round(expected, 2), round(additive, 2))
+
+    def test_total_return_forecast_geometric_and_buyback(self):
+        args = ["total-return", "--mode", "forecast", "--years", 2,
+                "--eps-cagr", 20, "--div-yield", 5, "--current-pe", 10,
+                "--target-pes", "8.1,10,12.1"]
+        for buyback in (0, 3):
+            with self.subTest(buyback=buyback):
+                data = self.cli(*args, "--buyback-yield", buyback)
+                self.assertEqual(data["buyback_yield_pct"], buyback)
+                for row, target in zip(data["scenarios"], (8.1, 10, 12.1)):
+                    pe_factor = (target / 10) ** 0.5
+                    expected = (1.2 * 1.05 * (1 + buyback / 100) * pe_factor - 1) * 100
+                    additive = 20 + 5 + buyback + (pe_factor - 1) * 100
+                    self.assertEqual(row["buyback_yield_pct"], buyback)
+                    self.assertEqual(row["total_cagr_pct"], round(expected, 2))
+                    self.assertEqual(row["additive_approx_cagr_pct"], round(additive, 2))
+                    self.assertNotEqual(row["total_cagr_pct"], row["additive_approx_cagr_pct"])
+
+    def test_total_return_rejects_negative_domains(self):
+        for flag in ("--start-profit", "--end-profit", "--start-shares",
+                     "--end-shares", "--start-pe", "--end-pe"):
+            with self.subTest(flag=flag):
+                args = self.history_args()
+                args[args.index(flag) + 1] = "-1"
+                self.rejects(args, "must be > 0")
+        for flag in ("--current-pe", "--target-pes"):
+            with self.subTest(flag=flag):
+                self.rejects(["total-return", "--mode", "forecast", "--eps-cagr", 10,
+                              "--div-yield", 3, "--current-pe", 10, "--target-pes", "8,10,12",
+                              flag, "-1"], "PE must be > 0")
+
+    def test_dcf_forward_basis_and_debt_bridge(self):
+        for basis, debt in (("fcfe", 0), ("fcff", 20)):
+            with self.subTest(basis=basis):
+                data = self.cli("dcf", "--mode", "forward", "--basis", basis,
+                                "--fcf", 10, "--r", 10, "--g", 2,
+                                "--net-debt", debt, "--shares", 5)
+                self.assertEqual(data["basis"], basis)
+                self.assertEqual(data["base"]["ev_gordon_yi"], 127.5)
+                self.assertEqual(data["base"]["eq_gordon_yi"], 127.5 - debt)
+                self.assertEqual(data["base"]["ps_gordon"], (127.5 - debt) / 5)
+                self.assertEqual(data["base"]["ps_simple"], (125 - debt) / 5)
+                self.assertEqual(len(data["matrix"]), 9)
+
+    def test_dcf_two_stage_schedule_and_matrix(self):
+        for basis, debt in (("fcfe", 0), ("fcff", 20)):
+            with self.subTest(basis=basis):
+                args = ["dcf", "--mode", "two-stage", "--basis", basis,
+                        "--stage1-fcfs", "10,12,15", "--r", 10, "--g", 2,
+                        "--shares", 5, "--net-debt", debt]
+                data = self.cli(*args)
+                self.assertEqual(data["basis"], basis)
+                self.assertEqual(data["stage1_years"], 3)
+                self.assertEqual(len(data["stage1_schedule"]), 3)
+                for year, (row, cf) in enumerate(zip(data["stage1_schedule"], (10, 12, 15)), 1):
+                    self.assertEqual(row["year"], year)
+                    self.assertEqual(row["fcf_yi"], cf)
+                    self.assertEqual(row["discount_factor"], round(1 / 1.1 ** year, 4))
+                    self.assertEqual(row["pv_yi"], round(cf / 1.1 ** year, 2))
+                matrix = data["matrix"]
+                self.assertEqual(len(matrix), 9)
+                self.assertEqual({(row["r_pct"], row["g_pct"]) for row in matrix},
+                                 {(r, g) for r in (8, 10, 12) for g in (1, 2, 3)})
+                for row in matrix:
+                    r, g = row["r_pct"] / 100, row["g_pct"] / 100
+                    pv = sum(cf / (1 + r) ** year for year, cf in enumerate((10, 12, 15), 1))
+                    tv = 15 * (1 + g) / (r - g)
+                    ev = pv + tv / (1 + r) ** 3
+                    self.assertEqual(row["pv_stage1_yi"], round(pv, 2))
+                    self.assertEqual(row["tv_n_yi"], round(tv, 2))
+                    self.assertEqual(row["ev_yi"], round(ev, 2))
+                    self.assertEqual(row["eq_yi"], round(ev - debt, 2))
+                    self.assertEqual(row["ps"], round((ev - debt) / 5, 2))
+                self.assertEqual(data["base"], matrix[4])
+                md = self.cli(*args, fmt="md")
+                self.assertIn("第一阶段逐年自由现金流折现明细", md)
+                self.assertIn("3×3 敏感性矩阵", md)
+
+    def test_dcf_reverse_uses_enterprise_value_for_fcff(self):
+        for basis, debt in (("fcfe", 0), ("fcff", 50)):
+            with self.subTest(basis=basis):
+                data = self.cli("dcf", "--mode", "reverse", "--basis", basis,
+                                "--fcf", 10, "--mkt-cap", 200, "--net-debt", debt, "--r", 10)
+                value = 200 + debt
+                self.assertEqual(data["basis"], basis)
+                self.assertEqual(data["fcf_yield_pct"], round(10 / value * 100, 2))
+                if basis == "fcff":
+                    self.assertEqual(data["ev_yi"], value)
+                for row in data["scenarios"]:
+                    r = row["r_pct"] / 100
+                    self.assertEqual(row["implied_g_simple_pct"], round((r - 10 / value) * 100, 2))
+                    self.assertEqual(row["implied_g_exact_pct"], round((r * value - 10) / (value + 10) * 100, 2))
+
+    def test_dcf_rejects_fcfe_debt_and_invalid_discount_spread(self):
+        for mode in ("forward", "two-stage", "reverse"):
+            with self.subTest(mode=mode):
+                self.rejects(["dcf", "--mode", mode, "--basis", "fcfe", "--net-debt", 1,
+                              "--fcf", 10, "--shares", 5, "--mkt-cap", 200],
+                             "--basis fcfe cannot be combined")
+        for mode in ("forward", "two-stage"):
+            for r in (1, 2):
+                with self.subTest(mode=mode, r=r):
+                    self.rejects(["dcf", "--mode", mode, "--fcf", 10,
+                                  "--shares", 5, "--r", r, "--g", 2],
+                                 "strictly greater than --g")
+
+    @staticmethod
+    def cyclical_args():
+        return ["cyclical", "--volume", 2, "--prices", "80,100,120",
+                "--unit-cost", 100, "--fx", 1, "--scale", 1, "--tax-rate", 25,
+                "--equity-ratio", 50, "--shares", 5, "--pes", "8,10,12"]
+
+    def test_cyclical_loss_profit_and_haircut_markdown(self):
+        args = self.cyclical_args() + ["--extra-debt-haircut", 5]
+        data = self.cli(*args)
+        loss, zero, profit = data["price_cases"]
+        self.assertEqual(loss["core_np_yi"], -20)  # No 25% tax shield on losses.
+        self.assertEqual(loss["total_np_yi"], -20)
+        self.assertEqual(zero["total_np_yi"], 0)
+        for case in (loss, zero):
+            for cell in case["pe_targets"]:
+                self.assertIsNone(cell["per_share"])
+                self.assertIsNone(cell["equity_value_yi"])
+        self.assertEqual(profit["core_np_yi"], 15)
+        self.assertEqual(profit["pe_targets"][1]["per_share"], 29)
+        self.assertEqual(len(data["matrix"]), 9)
+        md = self.cli(*args, fmt="md")
+        self.assertIn("额外保守净负债安全垫扣减", md)
+        self.assertIn("PE×归母净利本身已为股权价值", md)
+        self.assertIn("常规净负债请勿重复扣除", md)
+        self.assertIn("亏损/N/A", md)
+
+    def test_cyclical_breakeven_and_elasticity(self):
+        for other_profit, expected in ((0, 100), (10, 90), (-15, 120)):
+            with self.subTest(other_profit=other_profit):
+                data = self.cli(*self.cyclical_args(), "--other-profit", other_profit)
+                breakeven = data["breakeven"]
+                self.assertEqual(breakeven["core_breakeven_price"], 100)
+                self.assertEqual(breakeven["total_breakeven_price"], expected)
+                self.assertEqual(breakeven["base_price_for_elasticity"], 100)
+                self.assertEqual(breakeven["profit_delta_per_plus10pct_price_yi"], 7.5)
+
+    def test_sotp_cash_and_parts(self):
+        data = self.cli("sotp", "--mode", "cash", "--core-profit", 10,
+                        "--cash", 40, "--payable-dividend", 5, "--interest-debt", 10,
+                        "--shares", 5, "--pes", "10,12,15")
+        self.assertEqual(data["net_cash_yi"], 25)
+        self.assertEqual(data["cases"][0]["per_share"], 25)
+        data = self.cli("sotp", "--mode", "parts", "--part", "core:10:12",
+                        "--part", "other:5:10", "--shares", 5, "--extra-debt-haircut", 20)
+        self.assertEqual(data["gross_value_yi"], 170)
+        self.assertEqual(data["base_equity_yi"], 150)
+        self.assertEqual(data["base_per_share"], 30)
+
+    def test_peg(self):
+        data = self.cli("peg", "--pe", 30, "--cagr", 20, "--price", 60)
+        self.assertEqual(data["peg"], 1.5)
+        self.assertEqual([row["target_price"] for row in data["tiers"]], [56, 72])
+
+    def test_hist_pe(self):
+        data = self.cli("hist-pe", "--pes", "100,10,12,14,1", "--trim", 1,
+                        "--discount", 0.9, "--current-pe", 9)
+        self.assertEqual(data["trimmed_values"], [10, 12, 14])
+        self.assertEqual(data["trimmed_mean_pe"], 12)
+        self.assertEqual(data["anchor_pe"], 10.8)
+        self.assertEqual(data["upside_vs_current_pct"], 20)
+
+    def test_hk_yield_currency_conversion_and_conflict(self):
+        args = ["hk-yield", "--a-price", 10, "--h-price", 8, "--fx", 0.8]
+        for dps in (["--dps-cny", 0.8], ["--dps-hkd", 1],
+                    ["--dps-cny", 0.8, "--dps-hkd", 1]):
+            with self.subTest(dps=dps):
+                data = self.cli(*args, *dps)
+                self.assertEqual(data["a_gross_yield_pct"], 8)
+                self.assertEqual(data["h_gross_yield_pct"], 12.5)
+                self.assertEqual(data["h_net_yield_pct"], 10)
+                self.assertEqual(data["h_net_minus_a_pct"], 2)
+        self.rejects(args + ["--dps-cny", 0.8, "--dps-hkd", 1.1], "Conflicting dual DPS")
+
+    def test_nonfinite_list_and_flag_validation(self):
+        self.assertEqual(valuation_calc.parse_float_list("1, 2.5, -3"), [1, 2.5, -3])
+        for value in ("NaN", "inf", "-inf"):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, "finite"):
+                    valuation_calc.parse_float_list("1," + value)
+                self.rejects(["roe-pb", "--roe=" + value, "--pb", 2, "--payout", 50], "must be finite")
+                self.rejects(["hist-pe", "--pes", "10,12," + value, "--trim", 0], "must be finite")
+
+
+if __name__ == "__main__":
+    unittest.main()

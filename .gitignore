@@ -1,0 +1,37 @@
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Downloaded third-party tools (nested git repo & local venv/cookies)
+tools/TikTokDownloader/
+
+# Local data: raw media, verbatim transcripts, intermediate cards & runtime state
+data/
+*.mp4
+*.mkv
+*.mov
+*.m4a
+*.mp3
+*.wav
+*.webm
+
+# Secrets & local settings
+.env
+.env.*
+*.cookie*
+cookie*.txt
+settings.json
+
+# Caches, logs & OS artifacts
+.cache/
+*.log
+.DS_Store
+Thumbs.db
+
+# Optional: uncomment below if you do not want to publish the sample valuation reports
+# reports/
