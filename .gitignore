@@ -33,5 +33,5 @@ settings.json
 .DS_Store
 Thumbs.db
 
-# Optional: uncomment below if you do not want to publish the sample valuation reports
-# reports/
+# Local valuation reports (detached from remote repo; never push local reports/)
+reports/
