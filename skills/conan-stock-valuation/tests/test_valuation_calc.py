@@ -246,6 +246,38 @@ class ValuationCalcTests(unittest.TestCase):
                 self.assertEqual(data["h_net_minus_a_pct"], 2)
         self.rejects(args + ["--dps-cny", 0.8, "--dps-hkd", 1.1], "Conflicting dual DPS")
 
+    def test_terminal_pe_and_c1_c2_guardrails(self):
+        data = self.cli("terminal-pe", "--roic", 15, "--g", 3, "--r", 10, "--currency", "USD")
+        base = data["base"]
+        self.assertEqual(base["retention_pct"], 20.0)
+        self.assertEqual(base["implied_payout_pct"], 80.0)
+        self.assertEqual(base["spread_r_minus_g_pct"], 7.0)
+        self.assertEqual(base["exit_pe"], round(0.8 / 0.07, 2))
+        self.assertEqual(data["warnings"], [])
+        self.assertEqual(len(data["matrix"]), 9)
+        self.assertEqual(data["base"], data["matrix"][4])
+
+        # Trigger C1 (CNY g > 2.5%), C2 (r - g < 5pct), and stock-roic extrapolation warning
+        warned = self.cli("terminal-pe", "--roic", 28, "--g", 3.5, "--r", 7.5,
+                          "--currency", "CNY", "--stock-roic", 28)
+        joined = "\n".join(warned["warnings"])
+        self.assertIn("C2 分母过窄警戒", joined)
+        self.assertIn("C1 永续增速上限警戒", joined)
+        self.assertIn("增量 ROIC 外推警戒", joined)
+        md = self.cli("terminal-pe", "--roic", 15, "--g", 3, "--r", 10, "--currency", "USD", fmt="md")
+        self.assertIn("C3 纪律提醒", md)
+
+        # Reject invalid domains
+        self.rejects(["terminal-pe", "--roic", 3, "--g", 3, "--r", 10], "strictly greater than --g")
+        self.rejects(["terminal-pe", "--roic", 15, "--g", 10, "--r", 10], "strictly greater than --g")
+
+        # DCF forward/two-stage C1/C2 warnings remain non-breaking
+        dcf_warn = self.cli("dcf", "--mode", "forward", "--fcf", 10, "--r", 7.5, "--g", 3.0,
+                            "--shares", 5, "--currency", "CNY")
+        dcf_joined = "\n".join(dcf_warn["warnings"])
+        self.assertIn("C2 分母过窄警戒", dcf_joined)
+        self.assertIn("C1 永续增速上限警戒", dcf_joined)
+
     def test_nonfinite_list_and_flag_validation(self):
         self.assertEqual(valuation_calc.parse_float_list("1, 2.5, -3"), [1, 2.5, -3])
         for value in ("NaN", "inf", "-inf"):

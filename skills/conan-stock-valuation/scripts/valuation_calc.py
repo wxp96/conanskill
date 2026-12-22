@@ -1,7 +1,7 @@
 """Deterministic valuation calculator for the conan-stock-valuation Skill.
 
 Zero third-party dependencies (Python stdlib only) so it runs anywhere with
-`python3`. Implements Conan's 7 core valuation & attribution models with
+`python3`. Implements Conan's 9 core valuation & attribution models with
 pessimistic/base/optimistic sensitivity outputs in Markdown or JSON.
 """
 
@@ -51,6 +51,32 @@ def emit(payload: dict[str, Any], md_text: str, fmt: str) -> int:
     else:
         print(md_text.rstrip())
     return 0
+
+
+def check_dcf_guardrails(r_pct: float, g_pct: float | None, currency: str | None) -> list[str]:
+    """Check C1 (same-currency r/g bounds) and C2 (r - g >= 5pct spread) guardrails."""
+    warnings: list[str] = []
+    if g_pct is not None and 0.0 < (r_pct - g_pct) < 5.0:
+        warnings.append(
+            f"⚠️ C2 分母过窄警戒 (r-g = {r_pct - g_pct:.2f}pct < 5.00pct)：估值对永续增速极度敏感，结果仅作情景参考。"
+        )
+    if currency:
+        cur = currency.upper()
+        if cur == "CNY":
+            if r_pct < 6.0 or r_pct > 12.0:
+                warnings.append(f"⚠️ C1 币种折现率警戒 (CNY 口径常用 r ∈ [6%, 12%]，当前 {r_pct:.2f}%)。")
+            if g_pct is not None and g_pct > 2.5:
+                warnings.append(
+                    f"⚠️ C1 永续增速上限警戒 (CNY 口径基准永续 g 建议 ≤2.5%，当前 {g_pct:.2f}%；严防误用美元名义增速)。"
+                )
+        elif cur in ("USD", "HKD"):
+            if r_pct < 8.0 or r_pct > 14.0:
+                warnings.append(f"⚠️ C1 币种折现率警戒 ({cur} 口径常用 r ∈ [8%, 14%]，当前 {r_pct:.2f}%)。")
+            if g_pct is not None and g_pct > 4.0:
+                warnings.append(
+                    f"⚠️ C1 永续增速上限警戒 ({cur} 口径基准永续 g 建议 ≤4.0%，当前 {g_pct:.2f}%)。"
+                )
+    return warnings
 
 
 def cmd_roe_pb(args: argparse.Namespace) -> int:
@@ -384,7 +410,8 @@ def cmd_dcf(args: argparse.Namespace) -> int:
                     "implied_g_exact_pct": round(g_exact, 2),
                 }
             )
-        payload = {"model": "dcf", "basis": effective_basis, "mode": "reverse", "mkt_cap_yi": args.mkt_cap, "fcf_yi": fcf, "fcf_yield_pct": round(fcf / v * 100.0, 2), "scenarios": rows}
+        warnings = check_dcf_guardrails(args.r, None, args.currency)
+        payload = {"model": "dcf", "basis": effective_basis, "mode": "reverse", "currency": args.currency, "mkt_cap_yi": args.mkt_cap, "fcf_yi": fcf, "fcf_yield_pct": round(fcf / v * 100.0, 2), "warnings": warnings, "scenarios": rows}
         if effective_basis == "fcff":
             payload["ev_yi"] = round(v, 2)
         lines = [
@@ -392,10 +419,15 @@ def cmd_dcf(args: argparse.Namespace) -> int:
             "### 逆向 DCF · 市场隐含永续增速反推",
             "",
             f"- **估值分母（股权/企业价值）**：`{v:,.2f} 亿元` ｜ **保守稳态自由现金流**：`{fcf:,.2f} 亿元`（当前 FCF 收益率 `{fcf / v * 100:.2f}%`）",
-            "",
-            "| 折现率情景 | 折现率 $r$ | 隐含永续增速（简化 `r - FCF/V`） | **隐含永续增速（标准 Gordon）** |",
-            "| :--- | :---: | :---: | :---: |",
         ]
+        lines.extend(f"- {w}" for w in warnings)
+        lines.extend(
+            [
+                "",
+                "| 折现率情景 | 折现率 $r$ | 隐含永续增速（简化 `r - FCF/V`） | **隐含永续增速（标准 Gordon）** |",
+                "| :--- | :---: | :---: | :---: |",
+            ]
+        )
         for row in rows:
             lines.append(
                 f"| {row['scenario']} | {row['r_pct']:.2f}% | {row['implied_g_simple_pct']:.2f}% | **{row['implied_g_exact_pct']:.2f}%** |"
@@ -475,13 +507,16 @@ def cmd_dcf(args: argparse.Namespace) -> int:
         g_grid = [max(0.0, args.g - 1.0), args.g, args.g + 1.0]
         matrix = [two_stage_calc(rv, gv) for rv in r_grid for gv in g_grid]
 
+        warnings = check_dcf_guardrails(args.r, args.g, args.currency)
         payload = {
             "model": "dcf", "basis": effective_basis,
             "mode": "two-stage",
+            "currency": args.currency,
             "stage1_years": n_years,
             "net_debt_yi": args.net_debt,
             "shares_yi": args.shares,
             "current_price": args.price,
+            "warnings": warnings,
             "stage1_schedule": stage1_schedule,
             "base": base,
             "matrix": matrix,
@@ -502,6 +537,7 @@ def cmd_dcf(args: argparse.Namespace) -> int:
         ]
         if tv_warn:
             lines.append(tv_warn)
+        lines.extend(f"- {w}" for w in warnings)
         lines.extend(
             [
                 "",
@@ -561,13 +597,16 @@ def cmd_dcf(args: argparse.Namespace) -> int:
     g_grid = [max(0.0, args.g - 1.0), args.g, args.g + 1.0]
     matrix = [forward_calc(rv, gv) for rv in r_grid for gv in g_grid]
 
+    warnings = check_dcf_guardrails(args.r, args.g, args.currency)
     payload = {
         "model": "dcf", "basis": effective_basis,
         "mode": "forward",
+        "currency": args.currency,
         "fcf_yi": args.fcf,
         "net_debt_yi": args.net_debt,
         "shares_yi": args.shares,
         "current_price": args.price,
+        "warnings": warnings,
         "base": base,
         "matrix": matrix,
     }
@@ -581,17 +620,108 @@ def cmd_dcf(args: argparse.Namespace) -> int:
         "",
         f"- **稳态 FCF**：`{args.fcf:,.2f} 亿元` ｜ **净负债**：`{args.net_debt:,.2f} 亿元` ｜ **总股本**：`{args.shares:.2f} 亿股`",
         f"- **基准结果 (`r={args.r:.2f}%`, `g={args.g:.2f}%`)**：标准 Gordon 股权价值 **`{base['eq_gordon_yi']:,.2f}` 亿元**（每股 **`{base['ps_gordon']:.2f}`** 元，简化口径 `{base['ps_simple']:.2f}` 元）{upside_str}",
-        "",
-        "#### 3×3 敏感性矩阵（标准 Gordon 每股价值）",
-        "",
-        "| 折现率 $r$ \\ 永续增速 $g$ | " + " | ".join(f"`g={gv:.2f}%`" for gv in g_grid) + " |",
-        "| :--- | :---: | :---: | :---: |",
     ]
+    lines.extend(f"- {w}" for w in warnings)
+    lines.extend(
+        [
+            "",
+            "#### 3×3 敏感性矩阵（标准 Gordon 每股价值）",
+            "",
+            "| 折现率 $r$ \\ 永续增速 $g$ | " + " | ".join(f"`g={gv:.2f}%`" for gv in g_grid) + " |",
+            "| :--- | :---: | :---: | :---: |",
+        ]
+    )
     for idx_r, rv in enumerate(r_grid):
         cells = []
         for idx_g in range(len(g_grid)):
             cell = matrix[idx_r * len(g_grid) + idx_g]
             cells.append(f"**{cell['ps_gordon']:.2f}**" if cell["ps_gordon"] is not None else "N/A")
+        lines.append(f"| `r={rv:.2f}%` | " + " | ".join(cells) + " |")
+    return emit(payload, "\n".join(lines), args.format)
+
+
+def cmd_terminal_pe(args: argparse.Namespace) -> int:
+    validate_numeric_args(args)
+    r_pct = args.r
+    g_pct = args.g
+    roic_pct = args.roic
+    if roic_pct <= 0:
+        raise ValueError("--roic must be > 0")
+    if g_pct < 0:
+        raise ValueError("--g must be >= 0")
+    if r_pct <= g_pct:
+        raise ValueError("--r must be strictly greater than --g")
+    if roic_pct <= g_pct:
+        raise ValueError("--roic must be strictly greater than --g")
+    if args.stock_roic is not None and args.stock_roic <= 0:
+        raise ValueError("--stock-roic must be > 0")
+
+    def calc_cell(rv: float, inc_roic: float) -> dict[str, Any]:
+        if rv <= g_pct or inc_roic <= g_pct:
+            return {
+                "r_pct": round(rv, 2),
+                "g_pct": round(g_pct, 2),
+                "roic_pct": round(inc_roic, 2),
+                "retention_pct": None,
+                "implied_payout_pct": None,
+                "spread_r_minus_g_pct": round(rv - g_pct, 2),
+                "exit_pe": None,
+            }
+        retention = (g_pct / inc_roic) * 100.0
+        payout = 100.0 - retention
+        exit_pe = (1.0 - g_pct / inc_roic) / ((rv - g_pct) / 100.0)
+        return {
+            "r_pct": round(rv, 2),
+            "g_pct": round(g_pct, 2),
+            "roic_pct": round(inc_roic, 2),
+            "retention_pct": round(retention, 2),
+            "implied_payout_pct": round(payout, 2),
+            "spread_r_minus_g_pct": round(rv - g_pct, 2),
+            "exit_pe": round(exit_pe, 2),
+        }
+
+    base = calc_cell(r_pct, roic_pct)
+    warnings = check_dcf_guardrails(r_pct, g_pct, args.currency)
+    if args.stock_roic is not None and args.stock_roic >= 20.0 and roic_pct >= args.stock_roic * 0.95:
+        warnings.append(
+            f"⚠️ 增量 ROIC 外推警戒：稳态增量 ROIC ({roic_pct:.2f}%) 接近或高于高存量 ROIC ({args.stock_roic:.2f}%)，请警惕将老业务暴利直接外推至新增重资本投入。"
+        )
+
+    r_grid = [max(4.0, r_pct - 1.0), r_pct, r_pct + 1.0]
+    roic_grid = [max(1.0, roic_pct - 3.0), roic_pct, roic_pct + 3.0]
+    matrix = [calc_cell(rv, ic) for rv in r_grid for ic in roic_grid]
+
+    payload = {
+        "model": "terminal-pe",
+        "currency": args.currency,
+        "stock_roic_pct": args.stock_roic,
+        "base": base,
+        "warnings": warnings,
+        "matrix": matrix,
+    }
+    cur_label = f" ｜ 币种 `{args.currency}`" if args.currency else ""
+    lines = [
+        "### 增量 ROIC 永续退出倍数测算（`PE_exit = (1 - g/ROIC_inc) / (r - g)`）",
+        "",
+        f"- **基准输入**：折现率 `r={r_pct:.2f}%` ｜ 永续增速 `g={g_pct:.2f}%`（分母 `r-g={base['spread_r_minus_g_pct']:.2f}pct`）｜ 稳态增量 ROIC `{roic_pct:.2f}%`{cur_label}",
+        f"- **公式展开**：再投资留存率 `g/ROIC = {base['retention_pct']:.2f}%` → 可分配比例 `{base['implied_payout_pct']:.2f}%` ÷ `{base['spread_r_minus_g_pct']:.2f}%` = **合理永续退出 PE `{base['exit_pe']:.2f}x`**",
+    ]
+    lines.extend(f"- {w}" for w in warnings)
+    lines.extend(
+        [
+            "- *C3 纪律提醒*：反垄断拆分、地缘断供、技术颠覆等离散尾部风险请单列尾部情景档与概率，严禁混入折现率 `r`。",
+            "",
+            "#### 3×3 敏感性矩阵（退出 PE：`r × 增量 ROIC`）",
+            "",
+            "| 折现率 $r$ \\ 增量 ROIC | " + " | ".join(f"`ROIC={ic:.1f}%`" for ic in roic_grid) + " |",
+            "| :--- | :---: | :---: | :---: |",
+        ]
+    )
+    for idx_r, rv in enumerate(r_grid):
+        cells = []
+        for idx_c in range(len(roic_grid)):
+            cell = matrix[idx_r * len(roic_grid) + idx_c]
+            cells.append(f"**{cell['exit_pe']:.2f}x**" if cell["exit_pe"] is not None else "N/A")
         lines.append(f"| `r={rv:.2f}%` | " + " | ".join(cells) + " |")
     return emit(payload, "\n".join(lines), args.format)
 
@@ -919,8 +1049,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_dcf.add_argument("--shares", type=float, default=None, help="Total shares (亿股, forward/two-stage)")
     p_dcf.add_argument("--mkt-cap", type=float, default=None, help="Current market cap (亿, reverse)")
     p_dcf.add_argument("--price", type=float, default=None, help="Current share price (forward/two-stage)")
+    p_dcf.add_argument("--currency", choices=["CNY", "USD", "HKD"], default=None, help="Optional currency for C1 r/g guardrail audit")
     add_fmt(p_dcf)
     p_dcf.set_defaults(func=cmd_dcf)
+
+    p_tpe = sub.add_parser("terminal-pe", help="Perpetual exit PE via incremental ROIC: (1 - g/ROIC)/(r - g)")
+    p_tpe.add_argument("--roic", type=float, required=True, help="Steady incremental ROIC in %% (e.g. 15)")
+    p_tpe.add_argument("--g", type=float, required=True, help="Perpetual nominal growth rate in %% (e.g. 2.5)")
+    p_tpe.add_argument("--r", type=float, required=True, help="Discount rate in %% (e.g. 10)")
+    p_tpe.add_argument("--currency", choices=["CNY", "USD", "HKD"], default=None, help="Optional currency for C1 r/g guardrail audit")
+    p_tpe.add_argument("--stock-roic", type=float, default=None, help="Optional historical stock ROIC in %% to flag over-extrapolation")
+    add_fmt(p_tpe)
+    p_tpe.set_defaults(func=cmd_terminal_pe)
 
     p_cyc = sub.add_parser("cyclical", help="Cyclical commodity price x profit x PE sensitivity matrix")
     p_cyc.add_argument("--volume", type=float, required=True, help="Annual sales/output volume")
