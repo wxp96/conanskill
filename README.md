@@ -1,6 +1,8 @@
-# 抖音股票估值博主方法论炼化流水线
+# Conan Stock Valuation · 股票基本面估值与投研知识工程
 
-将一位抖音股票估值博主的约 60 期实战视频，通过 **本地采集 → 本地 GPU 热词转写（FunASR） → Map-Reduce 两阶段蒸馏 → 5 期盲测校准**，沉淀为可复用的标准 `SKILL.md`。
+本项目致力于构建一套可复用的**股票基本面排雷与确定性估值 Agent Skill（`conan-stock-valuation`）**，配套**本地多模态知识整理流水线（FunASR 转写 → Map-Reduce 蒸馏 → 盲测校准）**、**跨市场实时财务取数脚本**与**零依赖估值计算器**。
+
+> **合规与免责声明**：本仓库仅开源通用投研分析框架、结构化提示词模板与公开财务数据计算脚本，**不包含任何受版权保护的第三方音视频、逐字稿或专有研究素材**；所有分析结果仅作个人学习与研究参考，不构成任何投资建议。
 
 ---
 
@@ -19,37 +21,18 @@
 
 ## 操作步骤
 
-### 第一步：配置 Cookie 与目标博主链接（仅需 2 分钟）
+### 第一步：准备本地学习素材与配置（可选）
 
-1. 在桌面浏览器打开 [抖音网页版](https://www.douyin.com/) 并登录你的账号。
-2. 按 `F12` 打开开发者工具 → 切换到 **Network（网络）** 标签 → 勾选 **Preserve log（保留日志）**。
-3. 在过滤框输入 `odin_tt` 或任意点开一个视频评论，点击一条发往 `www.douyin.com` 的请求，在 **Request Headers** 中复制整段 `Cookie:` 值。
-4. 编辑配置文件：
-   `tools/TikTokDownloader/Volume/settings.json`
-   - 填入目标博主主页链接到 `accounts_urls[0].url`（例如 `https://www.douyin.com/user/MS4wLjABAAAA...`），若只想下某个合集也可填 `mix_urls`。
-   - 也可直接把 Cookie 贴进 `cookie` 字段；或者先留空，启动程序后在菜单里选“从剪贴板读取 Cookie (抖音)”。
-
-> 已预配置 `"root": "/home/weixp/projects/douyinuserskill/data/raw"` 与 `"storage_format": "csv"`，下载的视频和元数据都会自动落盘到 `data/raw/`。
+若使用本地多模态整理流水线处理个人合规获取的公开音视频学习资料，请将原始音视频置于 `data/raw/`（该目录已被 `.gitignore` 隔离，绝不纳入版本控制），按需配置 `tools/TikTokDownloader/Volume/settings.json` 中的 `"root": "/home/weixp/projects/conanskill/data/raw"`。
 
 ---
 
-### 第二步：批量下载博主视频
-
-```bash
-cd tools/TikTokDownloader
-uv run main.py
-```
-
-在终端交互菜单中选择 **终端交互模式 → 批量下载账号作品 (抖音)**，程序会自动读取 `settings.json` 中的 `accounts_urls` 并下载到 `data/raw/Download/`。
-
----
-
-### 第三步：本地 GPU 批量转写（约 2~5 分钟）
+### 第二步：本地 GPU 批量转写（约 2~5 分钟）
 
 回到项目根目录执行：
 
 ```bash
-cd /home/weixp/projects/douyinuserskill
+cd /home/weixp/projects/conanskill
 uv run python scripts/transcribe.py
 ```
 
