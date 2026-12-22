@@ -97,10 +97,10 @@ description: 柯南股票基本面与估值分析框架（Conan Stock Valuation�
 ## 3. 财务质地、排雷核查与护城河/管理层定级卡（过排雷才展开）
 ## 4. 估值测算与悲观底线（附选用模型与核心假设）
 ## 5. 催化条件、证伪信号、分层操作建议与 5 句话镜子测试
-## 6. 对称双视角：6.1 事前验尸（跌落神坛 Top 3 死法 × 历史类比 × 领先指标）｜ 6.2 魔鬼代言人（超预期与踏空路径）
+## 6. 对称双视角：6.1 逆向翻车预演（跌落神坛 Top 3 死法 × 历史类比 × 领先指标）｜ 6.2 魔鬼代言人（超预期与踏空路径）
 ```
 
-> **对称双视角硬性要求**：深度报告末尾必须对称列出 **向下事前验尸（防买错：Top 3 跌落神坛路径 + 早于利润恶化的领先指标 + C3 离散尾部风险单列）** 与 **向上魔鬼代言人（防踏空：2~3 条超预期爆发路径）**，避免单边乐观或单边保守偏见。
+> **对称双视角硬性要求**：深度报告末尾必须对称列出 **向下逆向翻车预演（防买错：Top 3 跌落神坛路径 + 早于利润恶化的领先指标 + C3 离散尾部风险单列）** 与 **向上魔鬼代言人（防踏空：2~3 条超预期爆发路径）**，避免单边乐观或单边保守偏见。
 
 ---
 
@@ -108,7 +108,7 @@ description: 柯南股票基本面与估值分析框架（Conan Stock Valuation�
 
 - **自动拉取 A/H/美/海外股 5 年财报、TTM、杜邦、FCF、D&A、广义现金、分位与 10Y 国债脚本**：执行 `uv run ~/.gemini/config/skills/conan-stock-valuation/scripts/fetch_stock_data.py --symbol <CODE> [--peers <P1,P2>]`
 - **确定性估值与敏感性计算器（9 大模型零心算：含两阶段 DCF、增量 ROIC 退出 PE、周期盈利矩阵与回购收益率拆分）**：执行 `python3 ~/.gemini/config/skills/conan-stock-valuation/scripts/valuation_calc.py --help`
-- **护城河 S/A/B 定级、管理层四维体检、事前验尸、镜子测试与论文漂移（过排雷按需查阅）**：读 [references/qualitative-moat.md](references/qualitative-moat.md)
+- **护城河 S/A/B 定级、管理层四维体检、逆向翻车预演、镜子测试与论文漂移（过排雷按需查阅）**：读 [references/qualitative-moat.md](references/qualitative-moat.md)
 - **定量公式、ROE 杜邦分级、PE/PB/DCF/分部/PEG 阈值与择时规则**：读 [references/valuation-models.md](references/valuation-models.md)
 - **大金融/消费/科技/制造/周期/公用/医药分行业指标与估值切换矩阵**：读 [references/industry-matrix.md](references/industry-matrix.md)
 - **买入前五类 25 项可打勾排雷核查清单**：读 [references/checklist.md](references/checklist.md)
