@@ -70,3 +70,26 @@
   1. 把当年具体股价和财报数字全删掉，剩下的方法论 **5 年后还有用吗**？
   2. 内容有没有翻到**现金流量表、资产负债表附注**，或讲透**上下游定价权博弈**？
   3. 拆解的行业是不是上面 **6.1 尚未补齐的空白拼图**？
+
+---
+
+## Phase 7：上游寻宝雷达（`conan-radar`）—— 三正交漏斗 + 教训探针 + 历史案卷审计
+
+> **架构铁律**：与中游单股裁判 `conan-stock-valuation`、下游日常哨兵 `conan-patrol` 保持物理与逻辑解耦；100% 复用 `reports/monitor/screen_multi_market.py` 底层采集引擎，常驻漏斗锁死 **3 条正交轨**（+ 1 条可退役宏观特例轨），防轨道膨胀与过拟合。
+
+- [x] **7.1 规则手册升级（V2.2 文档先行）**：
+  - ✅ 已更新 [reports/柯南框架多市场漏斗规则手册.md](reports/柯南框架多市场漏斗规则手册.md) 至 `V2.2`，正式确立「**3 条常驻正交轨**（守正复利轨 / 左侧错杀轨 / 右侧加速轨）+ **宏观特例轨**」总架构；
+  - ✅ 已沉淀三大历史牛股黄金捕获节点（左侧周期底 / 右侧业绩击穿估值 / 中段恐慌回归常态）、美股 S&P 500 双漏斗精确参数、反刻舟求剑铁律与正反案例锚。
+- [x] **7.2 声明式轨道与教训探针配置化（`funnels.yaml` + `trap_detectors.yaml`）**：
+  - ✅ 已新增 [reports/monitor/funnels.yaml](reports/monitor/funnels.yaml)（抽离 S&P 500 双漏斗参数并直挂正反案例锚）与 [reports/monitor/trap_detectors.yaml](reports/monitor/trap_detectors.yaml)（5 大“只标记、不硬滤”通用教训探针）；
+  - ✅ 已接入 `screen_multi_market.py` 并在 506 只 S&P 500 缓存上离线实跑验真：自动将周期顶低 PE（`SNDK`/`MU`/`WDC`/`STX`/油气）、一次性损益异动（`HON`/`FIS`）与高 CapEx 扩产（`CEG`/`GOOGL`）分流至 `🟡 复核区`，`CRM`/`INTU`/`NVDA`/`APP`/`VRT`/`FIX`/`APH`/`FICO`/`TDG`/`LLY` 清晰置顶 `🟢 主视线优先区`。
+- [x] **7.3 控量分流与免打扰机制（增量视图 + `pass_list.yaml`）**：
+  - ✅ 已新增 [reports/monitor/pass_list.yaml](reports/monitor/pass_list.yaml)（支持到期日自动解除）；
+  - ✅ 已在 `screen_multi_market.py` 接入 `reports/` 自动归档扫描 + `待研究标的清单.md` 自动查重 + `pass_list.yaml` 过滤，报告顶部新增「🌟 本期优先聚焦区（🟢 全新增量 + 🔥 双轨共振）」，底表继续全量不截断归档。
+- [x] **7.4 历史正反案卷审计库（`historical_cases.yaml` + `--calibrate`）**：
+  - ✅ 已新增 [reports/monitor/historical_cases.yaml](reports/monitor/historical_cases.yaml)（首批 3 正：`2022Q4_TSM`/`2023Q4_NVDA`/`2024Q4_300308` + 3 反：`2021Q4_PV_PEAK`/`2022Q2_SHIPPING_PEAK`/`2022Q3_INTC_TRAP`）；
+  - ✅ 已实现 `screen_multi_market.py --calibrate` 一键回归测试并实跑 **6/6 全部通过**。
+- [x] **7.5 封装工作区伴生 Skill（`.agents/skills/conan-radar/SKILL.md`）**：
+  - ✅ 已创建 [.agents/skills/conan-radar/SKILL.md](.agents/skills/conan-radar/SKILL.md)，与中游 `conan-stock-valuation`、下游 `conan-patrol` 物理与逻辑解耦，正式闭环三段式投研流水线。
+- [x] **7.6 跨市场原型轨适配（A 股 & 港股通差异化参数，写入 `funnels.yaml`）**：
+  - ✅ 已在 [reports/monitor/funnels.yaml](reports/monitor/funnels.yaml) 补齐 `a_archetype_funnels`（A 股 100~120亿 CNY 市值、硬制造营利 ≥10%~12%、有息债/商誉/3年净现比排雷）与 `hk_archetype_funnels`（港股通 ≥200亿 HKD、PE 更严、FCF 率 ≥6% 补偿流动性折价与 20% 红利税），并在 `evaluate_single_archetype_case()` 及 `--calibrate` 中完成跨市场验真。
