@@ -33,12 +33,26 @@ uv run --no-project --with akshare --with yfinance --with pandas --with pyyaml -
 - 复用当日缓存可加 `--offline` 秒跑；如需强制刷新成分股与行情快照，追加 `--refresh-sp500`。
 - 输出全量不截断报告：`<MONITOR_DIR>/us_sp500_dual_funnel_<YYYYMMDD>.md`。
 
-### 2. 历史正反案卷回归审计（每次修改 `funnels.yaml` 或 `trap_detectors.yaml` 后必跑）
+### 1.5 A 股全市场（主板/创业板/科创板）左侧 & 右侧双漏斗盲筛
 ```bash
+uv run --no-project --with akshare --with yfinance --with pandas --with pyyaml --with requests \
+  python3 "<MONITOR_DIR>/screen_multi_market.py" --a-only
+```
+- 复用当日东财三表缓存可加 `--offline` 0 秒重算；如需强制刷新当日三表缓存，追加 `--refresh-a`。
+- 输出全量不截断报告：`<MONITOR_DIR>/a_dual_funnel_<YYYYMMDD>.md`（自动按 `主板 0门槛 / 创业板 10万 / 科创板 50万` 分层并置顶全新增量与双轨共振）。
+
+### 2. 历史正反案卷回归审计 & 离线刷新人工复筛区（改参数后必跑）
+```bash
+# 历史回归审计（必须 6/6 全过）
 uv run --offline --no-project --with akshare --with yfinance --with pandas --with pyyaml --with requests \
   python3 "<MONITOR_DIR>/screen_multi_market.py" --calibrate
+
+# 0 秒离线重算最新 A/美缓存并刷新 reports/漏斗复筛区.md
+uv run --offline --no-project --with akshare --with yfinance --with pandas --with pyyaml --with requests \
+  python3 "<MONITOR_DIR>/screen_multi_market.py" --refresh-inbox
 ```
 - **准入铁律**：正样本（如 22 底台积电、23Q4 英伟达、24 底中际旭创）必须命中且不误入复核区；反样本（如 21 底光伏顶、22 海运顶、22 英特尔）必须被拦截或成功标黄移入复核区。任一失败禁止上线新参数！
+- **三层蓄水池交付**：每次 `--a-only` / `--us-only` / `--refresh-inbox` 运行后，脚本自动将全新 `🟢` 主视线与 `🟡` 复核区双栏写入 `<workspace>/reports/漏斗复筛区.md`（已自动扣除已归档、已在待研与 `pass_list.yaml`）；**绝不自动写入 `待研究标的清单.md`**，必须经人工在复筛区确认后再晋升。
 
 ### 3. 全市场常规复利 + 宏观特例轨退出体检
 ```bash
