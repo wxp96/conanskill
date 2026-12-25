@@ -212,6 +212,39 @@ class FetchTests(unittest.TestCase):
         self.assertIn('28.70 亿USD', md)
         self.assertIn('1.35 亿USD', md)
 
+    def test_volatility_sleep_filter(self):
+        # 1. High-volatility drawdown calculation
+        s_high = pd.Series([100, 120, 140, 110, 90, 70, 60, 80, 65, 50, 55, 42])
+        max_dd, ann_vol = f.calc_volatility_metrics(s_high, periods_per_year=52)
+        self.assertEqual(max_dd, -70.0)
+        self.assertIsNotNone(ann_vol)
+        self.assertGreater(ann_vol, 55.0)
+
+        # 2. Classification: 20cm board tighter threshold (-38% triggers high on 300xxx, medium on 600xxx)
+        lvl_300, lbl_300 = f.classify_volatility_risk('A', '300308', -38.0, 42.0)
+        lvl_600, _ = f.classify_volatility_risk('A', '600519', -38.0, 28.0)
+        lvl_low, _ = f.classify_volatility_risk('A', '600900', -12.0, 15.0)
+        self.assertEqual(lvl_300, 'high')
+        self.assertIn('20cm高波板块', lbl_300)
+        self.assertEqual(lvl_600, 'medium')
+        self.assertEqual(lvl_low, 'low')
+
+        # 3. Signals & markdown integration
+        sigs_high = '\n'.join(
+            f.build_checklist_signals(
+                {'market': 'A', 'symbol': '300308', 'max_dd_1y_pct': -71.6, 'ann_vol_1y_pct': 68.5, 'records': []},
+                None,
+            )
+        )
+        self.assertIn('高波波动提示 / 睡眠过滤器', sigs_high)
+        sigs_low = '\n'.join(
+            f.build_checklist_signals(
+                {'market': 'A', 'symbol': '600900', 'max_dd_1y_pct': -11.2, 'ann_vol_1y_pct': 14.3, 'records': []},
+                None,
+            )
+        )
+        self.assertIn('波动与睡眠友好', sigs_low)
+
 
 if __name__ == '__main__':
     unittest.main()

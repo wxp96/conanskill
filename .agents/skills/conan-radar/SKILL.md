@@ -31,7 +31,7 @@ uv run --no-project --with akshare --with yfinance --with pandas --with pyyaml -
   python3 "<MONITOR_DIR>/screen_multi_market.py" --us-only
 ```
 - 复用当日缓存可加 `--offline` 秒跑；如需强制刷新成分股与行情快照，追加 `--refresh-sp500`。
-- 输出全量不截断报告：`<MONITOR_DIR>/us_sp500_dual_funnel_<YYYYMMDD>.md`。
+- 输出全量 4 轨报告（固定覆盖）：`<MONITOR_DIR>/funnels/美股_漏斗.md`（原始 JSON 统一存于 `<MONITOR_DIR>/cache/`）。
 
 ### 1.5 A 股全市场（主板/创业板/科创板）左侧 & 右侧双漏斗盲筛
 ```bash
@@ -39,20 +39,28 @@ uv run --no-project --with akshare --with yfinance --with pandas --with pyyaml -
   python3 "<MONITOR_DIR>/screen_multi_market.py" --a-only
 ```
 - 复用当日东财三表缓存可加 `--offline` 0 秒重算；如需强制刷新当日三表缓存，追加 `--refresh-a`。
-- 输出全量不截断报告：`<MONITOR_DIR>/a_dual_funnel_<YYYYMMDD>.md`（自动按 `主板 0门槛 / 创业板 10万 / 科创板 50万` 分层并置顶全新增量与双轨共振）。
+- 输出全量报告（固定覆盖）：`<MONITOR_DIR>/funnels/A股_漏斗.md`（自动按 `主板 0门槛 / 创业板 10万 / 科创板 50万` 分层并置顶全新增量与双轨共振；原始 JSON 统一存于 `<MONITOR_DIR>/cache/`）。
 
-### 2. 历史正反案卷回归审计 & 离线刷新人工复筛区（改参数后必跑）
+### 1.8 全港股（含非港股通，2,800+ 只）四轨盲筛
 ```bash
-# 历史回归审计（必须 6/6 全过）
+uv run --no-project --with akshare --with yfinance --with pandas --with pyyaml --with requests \
+  python3 "<MONITOR_DIR>/screen_multi_market.py" --hk-only
+```
+- 复用当日缓存秒跑；强制刷新追加 `--refresh-hk`。
+- 输出全量 4 轨报告（固定覆盖）：`<MONITOR_DIR>/funnels/港股_漏斗.md`（左侧 + 右侧 + 守正复利方案 A+ + 宏观特例轨）。
+
+### 2. 历史正反案卷回归审计 & 离线刷新最新漏斗报告（改参数后必跑）
+```bash
+# 历史回归审计（变更影响预警与权衡校验）
 uv run --offline --no-project --with akshare --with yfinance --with pandas --with pyyaml --with requests \
   python3 "<MONITOR_DIR>/screen_multi_market.py" --calibrate
 
-# 0 秒离线重算最新 A/美缓存并刷新 reports/漏斗复筛区.md
+# 0 秒离线重算最新 A/美/港缓存并刷新 funnels/ 下的最新报告
 uv run --offline --no-project --with akshare --with yfinance --with pandas --with pyyaml --with requests \
   python3 "<MONITOR_DIR>/screen_multi_market.py" --refresh-inbox
 ```
-- **准入铁律**：正样本（如 22 底台积电、23Q4 英伟达、24 底中际旭创）必须命中且不误入复核区；反样本（如 21 底光伏顶、22 海运顶、22 英特尔）必须被拦截或成功标黄移入复核区。任一失败禁止上线新参数！
-- **三层蓄水池交付**：每次 `--a-only` / `--us-only` / `--refresh-inbox` 运行后，脚本自动将全新 `🟢` 主视线与 `🟡` 复核区双栏写入 `<workspace>/reports/漏斗复筛区.md`（已自动扣除已归档、已在待研与 `pass_list.yaml`）；**绝不自动写入 `待研究标的清单.md`**，必须经人工在复筛区确认后再晋升。
+- **预警与显式权衡纪律**：正样本（如 16Q2 苹果、22 底台积电、23Q4 英伟达、24 底中际旭创）预期命中且不误入复核区；反样本（如 21 底光伏顶、22 海运顶、22 英特尔）预期被拦截或标黄移入复核区。若收紧参数导致某案卷 `FAIL`，系统给出**明确提醒**而非硬锁死——由决策者显式确认“是否愿意为更严筛选承担漏掉此类样本的代价”后再决定上线。
+- **直接交付**：A/港/美最新漏斗报告直接固定覆盖写入 `<MONITOR_DIR>/funnels/`，自带 `🟢全新 / 📚已归档 / 📝待研 / ⏭️Pass` 状态与主视线/复核区分栏，不再另建冗余复筛文件；**绝不自动写入 `待研究标的清单.md`**，须人工确认后再晋升。
 
 ### 3. 全市场常规复利 + 宏观特例轨退出体检
 ```bash
