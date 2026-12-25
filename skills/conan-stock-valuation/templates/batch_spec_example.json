@@ -1,0 +1,117 @@
+{
+  "meta": {
+    "symbol": "600900",
+    "name": "长江电力",
+    "date": "2026-12-24",
+    "price": 30.92,
+    "currency": "CNY"
+  },
+  "runs": [
+    {
+      "id": "wacc_main",
+      "cmd": "wacc",
+      "args": {
+        "ke": 7.5,
+        "rf": 1.52,
+        "equity": 7565.57,
+        "debt": 2737.70,
+        "kd": 3.1,
+        "tax": 25,
+        "currency": "CNY"
+      }
+    },
+    {
+      "id": "fcfe_bear",
+      "cmd": "dcf",
+      "scenario": "bear",
+      "args": {
+        "mode": "two-stage",
+        "basis": "fcfe",
+        "stage1-fcfs": "325,335,345,355,365",
+        "terminal-fcf": 370,
+        "r": "@wacc_main.ke_pct",
+        "g": 2.0,
+        "rf": 1.52,
+        "shares": 244.68,
+        "price": 30.92,
+        "currency": "CNY"
+      }
+    },
+    {
+      "id": "fcfe_base",
+      "cmd": "dcf",
+      "scenario": "base",
+      "args": {
+        "mode": "two-stage",
+        "basis": "fcfe",
+        "stage1-fcfs": "355,372,389,406,423",
+        "terminal-fcf": 432,
+        "r": "@wacc_main.ke_pct",
+        "g": 2.0,
+        "rf": 1.52,
+        "shares": 244.68,
+        "price": 30.92,
+        "currency": "CNY"
+      }
+    },
+    {
+      "id": "fcfe_bull",
+      "cmd": "dcf",
+      "scenario": "bull",
+      "args": {
+        "mode": "two-stage",
+        "basis": "fcfe",
+        "stage1-fcfs": "375,398,422,446,470",
+        "terminal-fcf": 480,
+        "r": "@wacc_main.ke_pct",
+        "g": 2.0,
+        "rf": 1.52,
+        "shares": 244.68,
+        "price": 30.92,
+        "currency": "CNY"
+      }
+    },
+    {
+      "id": "fcff_check",
+      "cmd": "dcf",
+      "args": {
+        "mode": "two-stage",
+        "basis": "fcff",
+        "stage1-fcfs": "435,448,460,473,486",
+        "terminal-fcf": 496,
+        "r": "@wacc_main.wacc_pct",
+        "g": 1.5,
+        "rf": 1.52,
+        "net-debt": 2737.70,
+        "shares": 244.68,
+        "price": 30.92,
+        "currency": "CNY"
+      }
+    },
+    {
+      "id": "roe_pb_check",
+      "cmd": "roe-pb",
+      "args": {
+        "roe": 15.5,
+        "pb": 3.31,
+        "payout": 70,
+        "reinvest-roe": 8.5,
+        "rf": 1.52,
+        "exit-pb": 2.7,
+        "years": 5
+      }
+    }
+  ],
+  "scenario": {
+    "price": 30.92,
+    "moat": "A",
+    "cases": [
+      {"name": "bear", "value": "@fcfe_bear.base.ps", "prob": 25},
+      {"name": "base", "value": "@fcfe_base.base.ps", "prob": 50},
+      {"name": "bull", "value": "@fcfe_bull.base.ps", "prob": 15}
+    ],
+    "tails": [
+      {"name": "枯水+利率反弹", "value": 16.08, "prob": 10}
+    ]
+  }
+}

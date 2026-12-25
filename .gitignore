@@ -35,3 +35,6 @@ Thumbs.db
 
 # Local valuation reports (detached from remote repo; never push local reports/)
 reports/
+
+# Local docs (ignored from public repo)
+docs/

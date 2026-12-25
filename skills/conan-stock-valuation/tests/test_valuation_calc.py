@@ -287,6 +287,140 @@ class ValuationCalcTests(unittest.TestCase):
                 self.rejects(["roe-pb", "--roe=" + value, "--pb", 2, "--payout", 50], "must be finite")
                 self.rejects(["hist-pe", "--pes", "10,12," + value, "--trim", 0], "must be finite")
 
+    def test_wacc_opportunity_cost_and_capm(self):
+        # Opportunity-cost Ke + self-consistent WACC
+        data = self.cli("wacc", "--ke", 7.5, "--rf", 1.52, "--equity", 7565.57, "--debt", 2737.70, "--kd", 3.1, "--tax", 25)
+        self.assertEqual(data["ke_source"], "opportunity_cost")
+        self.assertEqual(data["ke_pct"], 7.5)
+        self.assertEqual(data["kd_after_tax_pct"], 2.33)
+        self.assertAlmostEqual(data["wacc_pct"], 6.13, delta=0.02)
+        self.assertEqual(data["warnings"], [])
+
+        # CAPM mode exact golden values
+        capm = self.cli("wacc", "--rf", 2.0, "--beta", 1.0, "--erp", 6.0, "--equity", 700, "--debt", 300, "--kd", 4.0, "--tax", 25)
+        self.assertEqual(capm["ke_source"], "capm")
+        self.assertEqual(capm["ke_pct"], 8.0)
+        self.assertEqual(capm["kd_after_tax_pct"], 3.0)
+        self.assertEqual(capm["wacc_pct"], 6.5)
+
+        # Equity-only CAPM
+        eq_only = self.cli("wacc", "--rf", 2.0, "--beta", 1.0, "--erp", 6.0)
+        self.assertIsNone(eq_only["wacc_pct"])
+
+        # Low risk premium warning
+        low = self.cli("wacc", "--rf", 2.0, "--beta", 0.3, "--erp", 5.0)
+        self.assertTrue(any("风险溢价过低" in w for w in low["warnings"]))
+
+    def test_scenario_expected_value_and_fixed_mos_logic(self):
+        # price=25, E[V]=30, mos=20% => buy_price=24.0; price(25) > buy_price(24) => 合理观望（参考）
+        data = self.cli("scenario", "--price", 25, "--case", "bear:20:25", "--case", "base:30:50", "--case", "bull:40:25", "--moat", "A")
+        self.assertEqual(data["expected_value"], 30.0)
+        self.assertEqual(data["downside_pct"], 20.0)
+        self.assertEqual(data["upside_pct"], 60.0)
+        self.assertEqual(data["upside_downside_ratio"], 3.0)
+        self.assertEqual(data["ev_to_price"], 1.2)
+        self.assertEqual(data["buy_price"], 24.0)
+        self.assertEqual(data["verdict"], "合理观望（参考）")
+
+        # price=24 == buy_price=24 and ratio >= 2 => 击球区（参考）
+        hit = self.cli("scenario", "--price", 24, "--case", "bear:20:25", "--case", "base:30:50", "--case", "bull:40:25", "--moat", "A")
+        self.assertEqual(hit["verdict"], "击球区（参考）")
+
+        # C3 tail scenario included in expected value
+        with_tail = self.cli("scenario", "--price", 25, "--case", "bear:20:20", "--case", "base:30:50", "--case", "bull:40:20", "--tail", "crash:10:10")
+        self.assertEqual(with_tail["expected_value"], 28.0)
+
+        # Reject invalid probability sum
+        self.rejects(["scenario", "--price", 25, "--case", "a:20:40", "--case", "b:30:50"], "sum to 100")
+
+    def test_c1_relative_rf_guardrail(self):
+        # r=5.0, rf=1.5 => spread=3.5 (within [3.5, 10.0]), skips absolute CNY [6, 12] warning
+        ok = self.cli("dcf", "--mode", "forward", "--fcf", 10, "--r", 5.0, "--g", 0.0, "--rf", 1.5, "--shares", 5, "--currency", "CNY")
+        self.assertEqual(ok["warnings"], [])
+        # r=4.0, rf=1.5 => spread=2.5 < 3.5 => triggers relative warning
+        bad = self.cli("dcf", "--mode", "forward", "--fcf", 10, "--r", 4.0, "--g", 0.0, "--rf", 1.5, "--shares", 5, "--currency", "CNY")
+        self.assertTrue(any("相对利差警戒" in w for w in bad["warnings"]))
+
+    def test_rim_golden(self):
+        data = self.cli("rim", "--bvps", 10, "--roe-path", "12,12,12", "--payout", 30, "--r", 9, "--g", 3)
+        self.assertAlmostEqual(data["base"]["value_per_share"], 15.74, delta=0.01)
+        self.assertEqual(data["base"]["theoretical_pb"], 1.5)
+        self.assertEqual(len(data["matrix"]), 9)
+        self.rejects(["rim", "--bvps", 10, "--roe-path", "12,12", "--payout", 30, "--r", 3, "--g", 3], "strictly greater than --g")
+
+    def test_pev_golden(self):
+        data = self.cli("pev", "--ev-ps", 50, "--nbv-ps", 3, "--multipliers", "8", "--ev-haircut", 10, "--price", 40)
+        self.assertEqual(data["cases"][0]["appraisal_value_ps"], 69.0)
+        self.assertEqual(data["implied_nbv_multiplier"], -1.67)
+        no_hc = self.cli("pev", "--ev-ps", 50, "--nbv-ps", 3, "--multipliers", "8", "--ev-haircut", 0)
+        self.assertEqual(no_hc["cases"][0]["appraisal_value_ps"], 74.0)
+
+    def test_fade_golden_and_invariance(self):
+        data = self.cli("fade", "--nopat", 100, "--g", 3, "--roic0", 20, "--wacc", 8, "--years", 10)
+        self.assertAlmostEqual(data["base"]["ev_yi"], 1398.73, delta=0.05)
+        # When roic0 == wacc, growth creates zero excess value => EV == NOPAT*(1+g)/wacc
+        inv = self.cli("fade", "--nopat", 100, "--g", 3, "--roic0", 8, "--wacc", 8, "--years", 10)
+        self.assertAlmostEqual(inv["base"]["ev_yi"], 1287.5, delta=0.05)
+
+    def test_roe_pb_exit_pb_rerating(self):
+        data = self.cli("roe-pb", "--roe", 15.5, "--pb", 3.31, "--payout", 70, "--reinvest-roe", 8.5, "--exit-pb", 2.5, "--years", 5)
+        self.assertAlmostEqual(data["base"]["rerating_pct"], -5.46, delta=0.01)
+        expected_total = round(((1 + data["base"]["total_cagr_pct"] / 100) * (1 + data["base"]["rerating_pct"] / 100) - 1) * 100, 2)
+        self.assertAlmostEqual(data["base"]["total_cagr_with_rerating_pct"], expected_total, delta=0.02)
+
+    def test_dcf_reverse_two_stage_roundtrip(self):
+        fwd = self.cli("dcf", "--mode", "two-stage", "--fcf", 100, "--stage1-years", 5, "--stage1-g", 15, "--r", 9, "--g", 3, "--shares", 1)
+        target_v = fwd["base"]["eq_yi"]
+        rev = self.cli("dcf", "--mode", "reverse-two-stage", "--fcf", 100, "--mkt-cap", target_v, "--stage1-years", 5, "--r", 9, "--g", 3)
+        self.assertAlmostEqual(rev["implied_stage1_g_pct"], 15.0, delta=0.02)
+
+    def test_batch_runs_references_audits_and_compact_md(self):
+        import tempfile
+        spec_obj = {
+            "meta": {"symbol": "600900", "name": "长江电力", "price": 30.92},
+            "runs": [
+                {"id": "wacc_main", "cmd": "wacc", "args": {"ke": 7.5, "rf": 1.52, "equity": 7565.57, "debt": 2737.70, "kd": 3.1, "tax": 25}},
+                {"id": "fcfe_base", "cmd": "dcf", "scenario": "base", "args": {"mode": "two-stage", "basis": "fcfe", "stage1-fcfs": "355,372,389,406,423", "terminal-fcf": 432, "r": "@wacc_main.ke_pct", "g": 2.0, "shares": 244.68, "price": 30.92, "currency": "CNY"}},
+                {"id": "fcfe_bear", "cmd": "dcf", "scenario": "bear", "args": {"mode": "two-stage", "basis": "fcfe", "stage1-fcfs": "325,335,345,355,365", "terminal-fcf": 370, "r": "@wacc_main.ke_pct", "g": 2.0, "shares": 244.68, "price": 30.92, "currency": "CNY"}},
+            ],
+            "scenario": {"price": 30.92, "moat": "A", "cases": [
+                {"name": "bear", "value": "@fcfe_bear.base.ps", "prob": 25},
+                {"name": "base", "value": "@fcfe_base.base.ps", "prob": 55},
+                {"name": "bull", "value": 34.0, "prob": 20},
+            ]},
+        }
+        with tempfile.NamedTemporaryFile("w", suffix=".json", encoding="utf-8", delete=False) as tf:
+            json.dump(spec_obj, tf, ensure_ascii=False)
+            spec_path = Path(tf.name)
+        try:
+            data = self.cli("batch", "--spec", str(spec_path))
+            self.assertEqual(len(data["runs"]), 3)
+            self.assertEqual(data["runs"][1]["payload"]["base"]["r_pct"], 7.5)
+            self.assertIsNotNone(data["scenario"])
+            self.assertEqual(data["warnings"], [])
+            md = self.cli("batch", "--spec", str(spec_path), fmt="md")
+            self.assertLess(len(md.splitlines()), 30)
+        finally:
+            spec_path.unlink(missing_ok=True)
+
+        # Inconsistent r across scenarios & partial error resilience via stdin
+        bad_spec = {
+            "runs": [
+                {"id": "d1", "cmd": "dcf", "scenario": "bear", "args": {"mode": "forward", "basis": "fcfe", "fcf": 100, "r": 9.0, "g": 2.0, "shares": 10}},
+                {"id": "d2", "cmd": "dcf", "scenario": "bull", "args": {"mode": "forward", "basis": "fcfe", "fcf": 120, "r": 7.5, "g": 2.0, "shares": 10}},
+                {"id": "broken", "cmd": "peg", "args": {"pe": -5, "cagr": 10}},
+            ]
+        }
+        proc = subprocess.run(
+            [sys.executable, "-B", str(SCRIPT), "batch", "--spec", "-", "--format", "json"],
+            input=json.dumps(bad_spec),
+            capture_output=True, text=True, encoding="utf-8", timeout=10,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        res = json.loads(proc.stdout)
+        self.assertIn("error", res["runs"][2])
+        self.assertTrue(any("情景间折现率不一致" in w for w in res["warnings"]))
+
 
 if __name__ == "__main__":
     unittest.main()

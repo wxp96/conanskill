@@ -1,5 +1,23 @@
 # Conan Stock Valuation Skill — 变更日志
 
+## v1.7.0（2026-12-25｜估值严谨性升级、新模型补齐、Token 降耗与回测闭环）
+- **确定性估值计算器 `scripts/valuation_calc.py` 全面升级（零第三方依赖，25 项离线回归测试全绿）**：
+  - **新增 `batch` 批量编排模式（核心省 Token）**：支持 `--spec <file|->`（stdin 管道免留中间文件）一次跑完多模型并输出紧凑 Markdown 汇总表；支持 `@run_id.dot.path` 字段引用，内置**情景间折现率 `r` 一致性审计**与 **WACC/Ke 口径自洽审计**；配套示例 [templates/batch_spec_example.json](templates/batch_spec_example.json)。
+  - **新增 `wacc` 折现率与 WACC 自洽校核**：坚持价值投资**机会成本 `Ke` 优先**，按权益/债务权重自动推导自洽 `WACC`（修复 FCFE vs FCFF 折现率拍脑袋背离问题），CAPM (`r_f + β × ERP`) 作为可选辅助参考。
+  - **新增 `scenario` 概率加权期望价值与赔率参考**：支持常规情景（`--case`）与 C3 离散尾部情景（`--tail`），输出 $E[V]$、上行/下行赔率与安全边际参考买点（严格匹配 `E[V]/P ≥ 1/(1-mos)`），定位为辅助参考工具，不覆盖现有 S/A/B 与 A 级三尺子纪律。
+  - **补齐 5 项缺失估值能力**：
+    - `rim`：银行/高资本约束金融剩余收益模型 + 单阶段理论 PB `(ROE-g)/(r-g)`；
+    - `pev`：保险评估价值法（`EV × (1 - haircut) + NBV × k`）与市场隐含 NBV 乘数反推；
+    - `fade`：ROIC 衰减 / 竞争优势期（CAP）护城河久期交叉校验；
+    - `roe-pb --exit-pb --years`：加入 PB 均值回归拖累测算；
+    - `dcf --mode reverse-two-stage`：成长股两阶段逆向 DCF（二分法反解前 N 年隐含 FCF 增速）；单阶段逆向 Markdown 表格移除易混淆的“简化”列。
+  - **C1 护栏升级**：`dcf` 与 `terminal-pe` 新增可选 `--rf` 参数，传入实时 10Y 国债收益率后自动启用相对利差校验（`r - rf ∈ [3.5%, 10.0%]`）。
+- **Token 降耗与文档架构优化**：
+  - 将 `references/industry-matrix.md`（25KB）拆分为 `references/industry/` 下 6 个分行业文件 + 紧凑路由索引，每次估值只读 1 个行业文件；
+  - `SKILL.md` 精简去重（保留全部必读纪律、去除行内出处标签与硬编码绝对路径），确立 **两段式默认模式（`quick` 初筛不自动落盘 → 过关/拟买零重复取数一键升级 `deep` 归档）** + `update` 常规季报复评边界（同步接入 `conan-patrol` 自动分流）、新闻检索委派子 agent 隔离与 2~3 正交模型收敛纪律；
+  - `references/valuation-models.md` 同步补充新模型公式、WACC 自洽纪律与 `[启发式·单一来源]` 阈值标注。
+- **实战结果回测闭环（`reports/monitor/`）**：新增 `ledger_backfill.py`（优先复用 `watchlist.yaml` / `study_watchlist.yaml` + `archive_meta.yaml` 结构化锚点并补充历史研报快照，生成 `reports/ledger.jsonl`）与 `ledger_backtest.py`（前瞻收益、买点/卖点触发率与分组统计），接入 `conan-patrol` 月度例行巡检。
+
 ## v1.6.2（2026-12-25｜睡眠过滤器分层提醒 + A+H 双市场比价复用纪律）
 - **A+H 双重上市单报告双市场比价纪律（`SKILL.md` Step 5 & 第 4 节模板）**：明确 A+H 两地上市标的只归档一份主报告（防双文件漂移），但必须单列「A/H 跨市场比价与买点对照卡」，同步输出 AH 溢价率、港股通扣 20% 红利税真实股息率（`hk-yield`）、流动性折价修正后的 H 股独立买点（HKD）及买 A vs 买 H 明确裁决。
 - **`fetch_stock_data.py`（v4 缓存结构，零额外网络请求）**：
