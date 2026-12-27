@@ -37,7 +37,7 @@ description: 柯南股票基本面与估值分析框架（Conan Stock Valuation�
 - **`quick`（默认 · 新票初筛，不自动写文件归档）**：≤6,000 字，直接在对话中输出：结论卡（含护城河 `S/复利A/周期A/分叉A/B` 与波动体检）→ 生意与当前交易预期（≤5 条）→ 排雷结论（只列触发项）→ `batch` 估值汇总表与赔率参考 → 5 档买卖点阶梯 → 3 条证伪信号 → 镜子测试。
   - **防噪音分流**：若结论为 **排雷 Pass**，或 **`周期A / 分叉A / B级` 且未进入买点区**（也非已持仓标的），直接结束不归档（可选记一行至 `pass_list.yaml` 防重复研究，或仅记录下次财报验收日）；
   - **一键升级 `deep`**：若标的为 **`S 级 / 复利 A`**，或 **`周期A / 分叉A / B级` 已跌入买点拟下注（或已持仓待做年报分叉复核）**，文末主动询问用户是否“展开 `deep` 归档”——用户确认后直接复用本轮已拉取的财报与 `batch` 算账结果（**零重复取数、零重复算账**），补齐同行长表、正常化桥接、C3 尾部与对称双视角并落盘归档。
-- **`deep`（用户直接指定“深度/完整/deep”或由 `quick` 升级时）**：按第六节完整 6 节模板输出并归档至 `reports/<市场>/<代码>_<简称>/<YYYY-MM-DD>_柯南框架估值分析.md`，同步登记 `reports/ledger.jsonl`。
+- **`deep`（用户直接指定“深度/完整/deep”或由 `quick` 升级时）**：按第六节完整 6 节模板输出并归档至 `reports/<市场>/<代码>_<简称>/<YYYY-MM-DD>_柯南框架估值分析.md`，落盘后**必须自动完成三件事**：① 若该股未登记于 `reports/monitor/archive_meta.yaml`，补录其 `{sector, provisional_moat, note}`；② 运行 `.venv/bin/python reports/monitor/build_archive_index.py` 刷新 `reports/研究档案总览.md`；③ 同步登记 `reports/ledger.jsonl`（或运行 `reports/monitor/ledger_backfill.py`）。
 - **`update`（常规季报轻量复评）**：≤2,000 字，仅输出“5 维论文漂移表 + 变化的财务/估值数字 + 更新后的买卖点”，新增日期文件，不重写未变化章节。**适用边界**：仅用于“核心逻辑未变、只换新一期常规季报数字”；凡遇**正式年报、重大黑天鹅/治理或商业模式剧变、单季毛利/净利骤变 >3pct、股价较旧报告涨跌 >30%、旧报告超 6 个月、框架大版本升级或准备重仓（≥10%）前**，必须强制升级为全量 **`deep`** 模式。
 
 ---
@@ -77,6 +77,7 @@ description: 柯南股票基本面与估值分析框架（Conan Stock Valuation�
 ## 六、标准分析报告输出模板（`deep` 模式）
 
 - **归档路径**：`reports/<A股|港股|美股及海外>/<股票代码>_<公司简称>/<YYYY-MM-DD>_柯南框架估值分析.md`（同公司更新时新增日期文件保留快照）。
+- **归档后必做联动（防漏登总览）**：凡新落盘或升级护城河评级的报告，须检查 `reports/monitor/archive_meta.yaml`（新公司补录 `sector` / `provisional_moat` / `note`），并执行 `.venv/bin/python reports/monitor/build_archive_index.py` 重建 `reports/研究档案总览.md`。
 
 ```markdown
 # <股票名称（代码）> 基本面与估值分析（柯南框架）
