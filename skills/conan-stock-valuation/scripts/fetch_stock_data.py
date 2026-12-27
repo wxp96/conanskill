@@ -5,6 +5,7 @@
 #   "yfinance>=1.0",
 #   "pandas>=2.0",
 #   "requests>=2.31",
+#   "pyyaml>=6.0",
 # ]
 # ///
 """Fetch live financial, valuation, and macro anchor data for conan-stock-valuation.
@@ -1459,6 +1460,141 @@ def _pct_summary(d: dict[str, Any]) -> tuple[str, str]:
     return "待核查", "待核查"
 
 
+def _find_monitor_dir() -> Path | None:
+    """Locate local reports/monitor/ if running inside a workspace that has one (graceful no-op otherwise)."""
+    for base in [Path.cwd(), *Path.cwd().parents]:
+        cand = base / "reports" / "monitor"
+        if (cand / "archive_meta.yaml").exists():
+            return cand
+    return None
+
+
+def _load_local_peer_meta() -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
+    """Load local archive_meta.yaml entries and next_milestone_date map (zero network, graceful fallback)."""
+    mdir = _find_monitor_dir()
+    if not mdir:
+        return {}, {}
+    try:
+        import yaml  # type: ignore
+    except ImportError:
+        return {}, {}
+
+    meta_entries: dict[str, dict[str, Any]] = {}
+    milestones: dict[str, str] = {}
+    try:
+        raw_meta = yaml.safe_load((mdir / "archive_meta.yaml").read_text(encoding="utf-8")) or {}
+        for k, v in (raw_meta.get("entries") or {}).items():
+            if isinstance(v, dict):
+                meta_entries[str(k).upper()] = v
+    except Exception:
+        pass
+
+    for fname in ("watchlist.yaml", "study_watchlist.yaml", "standby_pool.yaml"):
+        fpath = mdir / fname
+        if not fpath.exists():
+            continue
+        try:
+            raw_wl = yaml.safe_load(fpath.read_text(encoding="utf-8")) or {}
+            for s in raw_wl.get("stocks") or []:
+                c = str(s.get("code", "")).upper()
+                ms = str(s.get("next_milestone_date") or "").strip()
+                if c and ms:
+                    milestones[c] = ms
+        except Exception:
+            pass
+    return meta_entries, milestones
+
+
+def _norm_lookup_code(symbol: str, market: str) -> str:
+    s = str(symbol or "").strip().upper()
+    s = re.sub(r"\.(SH|SZ|BJ|SS)$", "", s)
+    if market == "HK" or s.endswith(".HK"):
+        s = re.sub(r"\.HK$", "", s).zfill(5)
+    return s
+
+
+def _extract_period_date(period_str: Any) -> str:
+    m = re.match(r"(\d{4}-\d{2}-\d{2})", str(period_str or "").strip())
+    return m.group(1) if m else ""
+
+
+def _build_peer_audit_notes(items: list[dict[str, Any]]) -> list[str]:
+    """Generate compact 1-line period-locked local audit notes and out-of-library anomaly flags."""
+    meta_entries, milestones = _load_local_peer_meta()
+    today_iso = date.today().isoformat()
+    notes: list[str] = []
+
+    for item in items:
+        if item.get("error"):
+            continue
+        sd = item["stock"]
+        sym = str(sd.get("symbol", ""))
+        mkt = str(sd.get("market", ""))
+        code_key = _norm_lookup_code(sym, mkt)
+        s_recs = sd.get("records") or []
+        s_full = next((r for r in s_recs if r.get("is_ttm") or r.get("is_annual")), s_recs[0] if s_recs else {})
+        live_period = _extract_period_date(s_full.get("period"))
+        mktcap_yi = sd.get("mktcap_yi")
+        pe_ttm = sd.get("pe_ttm")
+
+        meta_rec = meta_entries.get(code_key) or meta_entries.get(sym.upper())
+        used_local_norm = False
+
+        if meta_rec:
+            moat = str(meta_rec.get("provisional_moat") or "待评")
+            norm_period = str(meta_rec.get("norm_period") or "").strip()
+            norm_earnings = meta_rec.get("norm_earnings")
+            norm_note = str(meta_rec.get("norm_note") or "").strip()
+            ms_date = milestones.get(code_key, "")
+
+            if norm_period and norm_note:
+                if live_period and live_period > norm_period:
+                    notes.append(
+                        f"- ⚠️ **`{sym}`（库内已跨新财报期熔断）**：最新财报 `{live_period}` > 库内审计 `{norm_period}`，"
+                        f"旧口径「{norm_note}」已自动失效，暂回退表观 PE `{fmt_num(pe_ttm)}x`，请以新财报复核！"
+                    )
+                else:
+                    used_local_norm = True
+                    lag_hint = (
+                        f" ｜ ℹ️ 已过预计财报日(`{ms_date}`)，核查数据源是否尚未同步新季报"
+                        if (ms_date and today_iso >= ms_date)
+                        else ""
+                    )
+                    if (
+                        isinstance(norm_earnings, (int, float))
+                        and norm_earnings > 0
+                        and isinstance(mktcap_yi, (int, float))
+                        and mktcap_yi > 0
+                    ):
+                        live_norm_pe = mktcap_yi / float(norm_earnings)
+                        notes.append(
+                            f"- ✅ **`{sym}`（库内同财报期 `{norm_period}` 复用）**：护城河 `{moat}` ｜ "
+                            f"表观 `{fmt_num(pe_ttm)}x` / **实时常态 PE `{live_norm_pe:.1f}x`**（{norm_note}）{lag_hint}"
+                        )
+                    else:
+                        notes.append(
+                            f"- ✅ **`{sym}`（库内同财报期 `{norm_period}` 复用）**：护城河 `{moat}` ｜ "
+                            f"表观 `{fmt_num(pe_ttm)}x`（{norm_note}）{lag_hint}"
+                        )
+            else:
+                brief_note = str(meta_rec.get("note") or "")
+                if brief_note:
+                    notes.append(f"- 📌 **`{sym}`（库内已研）**：护城河 `{moat}` ｜ {brief_note[:60]}")
+
+        # Out-of-library (or un-normalized) structural earnings anomaly guard
+        if not used_local_norm:
+            op_inc = s_full.get("op_inc_yi")
+            np_par = s_full.get("np_parent_yi")
+            if isinstance(op_inc, (int, float)) and isinstance(np_par, (int, float)) and np_par > 0:
+                ratio = op_inc / np_par
+                if ratio < 0.70 or ratio > 1.85:
+                    notes.append(
+                        f"- ⚠️ **`{sym}`（盈利结构异常预警）**：营业利润/归母净利 = `{ratio*100:.0f}%`（正常约 105%~135%），"
+                        f"可能含一次性投资浮盈或大额非经常损益，勿盲信表观 PE `{fmt_num(pe_ttm)}x`！"
+                    )
+    return notes
+
+
 def render_markdown(payload: dict[str, Any]) -> str:
     d = payload["stock"]
     rf_info = payload["macro_rf"]
@@ -1601,6 +1737,10 @@ def render_markdown(payload: dict[str, Any]) -> str:
                 f"{fmt_pct(s_full.get('gross_margin_pct'))} | {fmt_pct(s_full.get('net_margin_pct'))} | {fmt_pct(s_ann.get('roe_pct'))} | "
                 f"{fmt_pct(s_full.get('interest_debt_ratio_pct'))} | {fmt_num(s_full.get('fcf_yi'))} 亿{sd['currency']} | {ret_s} |"
             )
+
+        audit_notes = _build_peer_audit_notes([payload] + peers)
+        if audit_notes:
+            lines.extend(["", "> **库内已审计口径（报告期主键校验）与盈利结构异常提醒**：", *audit_notes])
 
     return "\n".join(lines).rstrip() + "\n"
 
