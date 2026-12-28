@@ -188,18 +188,26 @@ def classify_volatility_risk(
     symbol: str,
     max_dd_1y_pct: float | None,
     ann_vol_1y_pct: float | None,
+    max_dd_5y_pct: float | None = None,
 ) -> tuple[str, str]:
     """Classify volatility into ('high'|'medium'|'low'|'unknown', human_label)."""
-    if max_dd_1y_pct is None and ann_vol_1y_pct is None:
+    is_5y_high = max_dd_5y_pct is not None and max_dd_5y_pct <= -50.0
+    if max_dd_1y_pct is None and ann_vol_1y_pct is None and not is_5y_high:
         return "unknown", "待核查"
     is_20cm = market == "A" and str(symbol).startswith(("300", "301", "688", "689", "8", "4", "92"))
     high_dd = -35.0 if is_20cm else -45.0
     high_vol = 45.0 if is_20cm else 55.0
-    if (max_dd_1y_pct is not None and max_dd_1y_pct <= high_dd) or (
+    is_1y_high = (max_dd_1y_pct is not None and max_dd_1y_pct <= high_dd) or (
         ann_vol_1y_pct is not None and ann_vol_1y_pct >= high_vol
-    ):
-        board_tag = " · 20cm高波板块" if is_20cm else ""
-        return "high", f"⚠️ 高波提示{board_tag}（周期A/分叉A/B级≤5%或跳过；S/复利A拉宽分批）"
+    )
+    if is_1y_high or is_5y_high:
+        tags: list[str] = []
+        if is_20cm:
+            tags.append("20cm高波板块")
+        if is_5y_high:
+            tags.append("5Y高弹基因")
+        tag_str = f" · {' / '.join(tags)}" if tags else ""
+        return "high", f"⚠️ 高波提示{tag_str}（周期A/分叉A/B级≤5%或跳过；S/复利A拉宽分批，S级中性底仓≤1/6）"
     if (max_dd_1y_pct is not None and max_dd_1y_pct <= -30.0) or (
         ann_vol_1y_pct is not None and ann_vol_1y_pct >= 38.0
     ):
@@ -306,7 +314,7 @@ def fetch_a_share(code6: str, years: int, pending: list[str], fetch_errors: list
 
     # 2. Historical PE / PB & Market Cap from Baidu
     pe_pct_5y = pe_pct_10y = pb_pct_5y = pb_pct_10y = None
-    max_dd_1y_pct = ann_vol_1y_pct = None
+    max_dd_1y_pct = ann_vol_1y_pct = max_dd_5y_pct = None
     for ind_key, field_name in [("市盈率(TTM)", "pe"), ("市净率", "pb"), ("总市值", "mktcap")]:
         try:
             df_val = ak.stock_zh_valuation_baidu(symbol=code6, indicator=ind_key, period="全部")
@@ -324,6 +332,10 @@ def fetch_a_share(code6: str, years: int, pending: list[str], fetch_errors: list
                 d1 = df_val["date"].max() - pd.Timedelta(days=365)
                 max_dd_1y_pct, ann_vol_1y_pct = calc_volatility_metrics(
                     df_val[df_val["date"] >= d1]["value"], periods_per_year=242
+                )
+                d5_dd = df_val["date"].max() - pd.Timedelta(days=365 * 5)
+                max_dd_5y_pct, _ = calc_volatility_metrics(
+                    df_val[df_val["date"] >= d5_dd]["value"], periods_per_year=242
                 )
             elif field_name == "pe":
                 if pe_ttm is None:
@@ -625,6 +637,7 @@ def fetch_a_share(code6: str, years: int, pending: list[str], fetch_errors: list
         "price_pct_5y": None,
         "price_pct_10y": None,
         "max_dd_1y_pct": max_dd_1y_pct,
+        "max_dd_5y_pct": max_dd_5y_pct,
         "ann_vol_1y_pct": ann_vol_1y_pct,
         "val_pct_method": "baidu_daily",
         "ttm_dps": ttm_dps,
@@ -1062,7 +1075,7 @@ def fetch_yfinance_records(
     # Separate Price percentiles vs Reconstructed historical PE/PB percentiles
     pe_pct_5y = pe_pct_10y = pb_pct_5y = pb_pct_10y = None
     price_pct_5y = price_pct_10y = None
-    max_dd_1y_pct = ann_vol_1y_pct = None
+    max_dd_1y_pct = ann_vol_1y_pct = max_dd_5y_pct = None
     val_pct_method = "unavailable"
     try:
         hist = tk.history(period="10y", interval="1wk")
@@ -1074,6 +1087,9 @@ def fetch_yfinance_records(
                 scaled_close[scaled_close.index >= d1], periods_per_year=52
             )
             d5 = close_s.index.max() - pd.Timedelta(days=365 * 5)
+            max_dd_5y_pct, _ = calc_volatility_metrics(
+                scaled_close[scaled_close.index >= d5], periods_per_year=52
+            )
             price_pct_5y = pct_rank(scaled_close[scaled_close.index >= d5], price)
             price_pct_10y = pct_rank(scaled_close, price)
             pe_pct_5y, pb_pct_5y, val_pct_method = _reconstruct_yf_pe_pb_pct(
@@ -1119,6 +1135,7 @@ def fetch_yfinance_records(
         "price_pct_5y": price_pct_5y,
         "price_pct_10y": price_pct_10y,
         "max_dd_1y_pct": max_dd_1y_pct,
+        "max_dd_5y_pct": max_dd_5y_pct,
         "ann_vol_1y_pct": ann_vol_1y_pct,
         "val_pct_method": val_pct_method,
         "ttm_dps": round(div_rate, 4) if div_rate else None,
@@ -1375,23 +1392,26 @@ def build_checklist_signals(data: dict[str, Any], rf: float | None) -> list[str]
 
     # Volatility / Sleep-filter soft warning
     max_dd_1y = data.get("max_dd_1y_pct")
+    max_dd_5y = data.get("max_dd_5y_pct")
     ann_vol_1y = data.get("ann_vol_1y_pct")
     vol_level, _ = classify_volatility_risk(
-        data.get("market", ""), str(data.get("symbol", "")), max_dd_1y, ann_vol_1y
+        data.get("market", ""), str(data.get("symbol", "")), max_dd_1y, ann_vol_1y, max_dd_5y
     )
     dd_str = f"{max_dd_1y:.1f}%" if max_dd_1y is not None else "待核查"
+    dd5_str = f"{max_dd_5y:.1f}%" if max_dd_5y is not None else "待核查"
     vol_str = f"{ann_vol_1y:.1f}%" if ann_vol_1y is not None else "待核查"
     if vol_level == "high":
+        gene_note = "（触发 5Y 高弹基因红线 `≤-50%`）" if (max_dd_5y is not None and max_dd_5y <= -50.0) else ""
         signals.append(
-            f"⚠️ **[高波波动提示 / 睡眠过滤器]**：近 1 年最大回撤 `{dd_str}`、年化波动率 `{vol_str}`；**若属 `周期A / 分叉A / B级` 建议单票压至 `≤5%` 或跳过；若属 `S级 / 复利A` 估值错杀，请按个人浮亏承受力拉宽分批间距（严禁一把梭），不因波动一刀切错失黄金坑**。"
+            f"⚠️ **[高波波动提示 / 睡眠过滤器]**{gene_note}：近 1 年最大回撤 `{dd_str}`、近 5 年最大回撤 `{dd5_str}`、年化波动率 `{vol_str}`；**若属 `周期A / 分叉A / B级` 建议单票压至 `≤5%` 或跳过；若属 `S级 / 复利A` 估值错杀，请按个人浮亏承受力拉宽分批间距（S 级中性企稳观察底仓锁死 `≤1/6`，严禁一把梭），不因波动一刀切错失黄金坑**。"
         )
     elif vol_level == "medium":
         signals.append(
-            f"ℹ️ **[中等波动提示 / 睡眠过滤器]**：近 1 年最大回撤 `{dd_str}`、年化波动率 `{vol_str}`，建仓须严守分批纪律并预留心理缓冲。"
+            f"ℹ️ **[中等波动提示 / 睡眠过滤器]**：近 1 年最大回撤 `{dd_str}`、近 5 年最大回撤 `{dd5_str}`、年化波动率 `{vol_str}`，建仓须严守分批纪律并预留心理缓冲。"
         )
     elif vol_level == "low":
         signals.append(
-            f"✅ **[波动与睡眠友好]**：近 1 年最大回撤 `{dd_str}`、年化波动率 `{vol_str}`，波动相对温和。"
+            f"✅ **[波动与睡眠友好]**：近 1 年最大回撤 `{dd_str}`、近 5 年最大回撤 `{dd5_str}`、年化波动率 `{vol_str}`，波动相对温和。"
         )
 
     return signals
@@ -1635,13 +1655,20 @@ def render_markdown(payload: dict[str, Any]) -> str:
         lines.extend(["", f"> **复权股价近 5 年 / 10 年历史分位（仅作价格位置参考，非 PE 分位）**：`{price_pct_str}`"])
 
     max_dd_1y = d.get("max_dd_1y_pct")
+    max_dd_5y = d.get("max_dd_5y_pct")
     ann_vol_1y = d.get("ann_vol_1y_pct")
-    if max_dd_1y is not None or ann_vol_1y is not None:
-        _, vol_label = classify_volatility_risk(d.get("market", ""), str(d.get("symbol", "")), max_dd_1y, ann_vol_1y)
+    if max_dd_1y is not None or ann_vol_1y is not None or max_dd_5y is not None:
+        _, vol_label = classify_volatility_risk(
+            d.get("market", ""), str(d.get("symbol", "")), max_dd_1y, ann_vol_1y, max_dd_5y
+        )
         dd_disp = f"{max_dd_1y:.1f}%" if max_dd_1y is not None else "待核查"
+        dd5_disp = f"{max_dd_5y:.1f}%" if max_dd_5y is not None else "待核查"
         vol_disp = f"{ann_vol_1y:.1f}%" if ann_vol_1y is not None else "待核查"
         lines.extend(
-            ["", f"> **近 1 年波动体检（睡眠过滤器）**：最大回撤 `{dd_disp}` ｜ 年化波动率 `{vol_disp}` ｜ 判定：`{vol_label}`"]
+            [
+                "",
+                f"> **波动体检（睡眠过滤器）**：1Y最大回撤 `{dd_disp}` / 5Y最大回撤 `{dd5_disp}` ｜ 1Y年化波动率 `{vol_disp}` ｜ 判定：`{vol_label}`",
+            ]
         )
 
     lines.extend(

@@ -101,5 +101,5 @@ description: 柯南股票基本面与估值分析框架（Conan Stock Valuation�
 - **分行业矩阵索引（每次只读 1 个分文件）**：[references/industry-matrix.md](references/industry-matrix.md)
 - **定量模型、WACC 自洽、护栏与择时规则**：[references/valuation-models.md](references/valuation-models.md)
 - **护城河 S/A/B 定级、管理层体检、逆向翻车与论文漂移**：[references/qualitative-moat.md](references/qualitative-moat.md)
-- **买入前五类 25 项排雷清单**：[references/checklist.md](references/checklist.md)
+- **买入前五类 25 项排雷清单**：[references/checklist.md](references/checklist.md)（遇循环收入/表外担保/渠道压货/并购滚雪球等高阶信号时按需查阅 [references/traps/accounting-traps.md](references/traps/accounting-traps.md)）
 - **5 篇跨行业标准范例（仅需范例参考时读）**：[references/case-studies.md](references/case-studies.md)
