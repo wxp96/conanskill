@@ -24,6 +24,7 @@
       "id": "fcfe_bear",
       "cmd": "dcf",
       "scenario": "bear",
+      "fcf_basis": "owner_fcf",
       "args": {
         "mode": "two-stage",
         "basis": "fcfe",
@@ -41,6 +42,7 @@
       "id": "fcfe_base",
       "cmd": "dcf",
       "scenario": "base",
+      "fcf_basis": "owner_fcf",
       "args": {
         "mode": "two-stage",
         "basis": "fcfe",
@@ -58,6 +60,7 @@
       "id": "fcfe_bull",
       "cmd": "dcf",
       "scenario": "bull",
+      "fcf_basis": "owner_fcf",
       "args": {
         "mode": "two-stage",
         "basis": "fcfe",
@@ -72,19 +75,18 @@
       }
     },
     {
-      "id": "fcff_check",
+      "id": "rev_check",
       "cmd": "dcf",
+      "fcf_basis": "owner_fcf",
       "args": {
-        "mode": "two-stage",
-        "basis": "fcff",
-        "stage1-fcfs": "435,448,460,473,486",
-        "terminal-fcf": 496,
-        "r": "@wacc_main.wacc_pct",
-        "g": 1.5,
+        "mode": "reverse-two-stage",
+        "basis": "fcfe",
+        "fcf": 340,
+        "mkt-cap": 7565.57,
+        "r": "@wacc_main.ke_pct",
+        "g": 2.0,
+        "stage1-years": 5,
         "rf": 1.52,
-        "net-debt": 2737.70,
-        "shares": 244.68,
-        "price": 30.92,
         "currency": "CNY"
       }
     },

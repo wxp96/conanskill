@@ -1,5 +1,35 @@
 # Conan Stock Valuation Skill — 变更日志
 
+## v1.8.1（2026-12-30｜红筹 28% 红利税口径修复 + 附注排雷与分行业精准微调）
+- **来源**：大作手柯南 `068`–`073`（12-15~12-30）+ 跨源精选审计（虎说吧 9 期 / 互联网老登 3 期 / 一天看懂一家公司 2B 补强），坚持“零膨胀 `SKILL.md`、全部下沉按需文档”。
+- **估值计算器 `scripts/valuation_calc.py`（`hk-yield`）**：新增 `--share-type {h-share,red-chip}`（默认 `h-share` 20%，`red-chip` 自动按 **28%** 扣税，支持 `--tax-rate` 显式覆盖），并在输出 JSON 与 Markdown 中新增 `breakeven_ah_premium_pct`（25.0% / 38.9%）与红利税口径提示；补齐离线单测。
+- **排雷与高阶财报陷阱（`checklist.md` & `traps/accounting-traps.md`）**：
+  - 修复港股通红筹居民企业 **28%** 红利税口径及 A+H 自身历史溢价分位/换仓三摩擦；
+  - 新增 **亏转盈 DTA 一次性解冻假低 PE & 免税期耗尽**（`#8`）、**消费品合同负债附注穿透（真预收 vs 返利欠条）**、**高毛利消费品“存货减值防爆盾”**、**科目搬家还原（费改税/补贴直抵营收）**、**“存贷双高”理性反例与重定价预警**、**无追索权应收保理求救信号**及**大额 SBC 创新药/科技股 `OCF − CapEx − SBC` 真股东 FCF**。
+- **分行业矩阵按需微调（`references/industry/*.md`）**：
+  - `tech.md`：修正封测滞后认知（拆分为前道化 2.5D/3D 先进封装 vs 传统 OSAT）、国产设备核心件自制率穿透、IDC 资产寿命二分法、存储模组顶部“收网 vs 冲锋”探针与 AI 服务器整机存货跌价压力测试；
+  - `cyclicals.md`：油气测算补齐剔除地缘溢价、油气当量拆分、暴利税双向弹性与已开发储量/PV-10/弃置利息双核验；
+  - `manufacturing.md`：电网补“新技术替代证伪三尺”，光伏补“光储平价经济性 + 能效硬出清”双端反转锚；
+  - `financials.md`：银行补高溢价零售银行“活期占比 + 零售贷增速”估值消解双指标；
+  - `consumer.md` / `utilities-transport-pharma.md`：同步关联合同负债返利欠条与创新药 DTA/SBC 双校验。
+
+## v1.8.0（2026-12-30｜估值输入口径校准、终值再投资护栏、确定性阶梯与台账反馈闭环）
+- **Phase 1 · FCF 三口径拆分与少数股东权益桥接（`fetch_stock_data.py` 缓存升级 `v5`，`valuation_calc.py`）**：
+  - 新增纯函数 `compute_fcf_calibers()`，将表观 FCF（`OCF − CapEx`）拆分为 **`fcff_proxy`**、**`fcfe_proxy`** 与 **`owner_fcf`（归母并扣 SBC/租赁/利息）**；A 股（CAS）利息在筹资活动自动扣税后利息与使用权资产折旧近似租赁本金，美股（US GAAP）自动扣 SBC，港股（IFRS）因 IAS 7 利息归类自选不强行调息并打复核 flag；
+  - Checklist 新增 `⚠️ [FCF 口径缺口]`（`owner_fcf / fcf_yi < 80%`），并自动豁免银行/保险/券商等金融股；Markdown §4 新增三列与口径备注；
+  - `dcf --basis fcff` 新增 `--minority <亿>`（少数股东权益价值），FCFE 口径传非 0 自动报错拦截。
+- **Phase 2 · 终值再投资一致性 + `batch` 审计补强 + 示例清零警告**：
+  - `dcf --mode two-stage` 新增 `--terminal-nopat` / `--terminal-roic`：支持按 `NOPAT × (1 − g/ROIC)` 推导终值 FCF，或反推隐含增量 ROIC（FCFF）/ ROE（FCFE）并对 `>30%` / `∞`（再投资不足）及 `< r`（毁灭价值）发出预警；
+  - `batch` 新增**永续 `g` 一致性审计**（支持 run 层 `g_override_reason` 豁免）与 **`fcf_basis` 错配审计**（FCFE 误用 `fcff_proxy` 告警）；官方示例 [templates/batch_spec_example.json](templates/batch_spec_example.json) 更新为零警告。
+- **Phase 3 · 台账 schema v2、轻量预测记分卡与指数超额回测（`reports/monitor/`）**：
+  - `ledger_backfill.py` 升级 schema v2：57 种自由文本结论全部归一化为 5 枚举（原文保留于 `verdict_note`），自动抽取复现卡模型/参数并输出 `[ladder_non_monotonic]` 非单调告警；
+  - 新增 `forecast_scorecard.py`（`deep` 必填 `fwd_fy / fwd_rev_g_pct / fwd_np_yi / fcf_basis`，`fwd_fcf_yi` 可选），接入 `conan-patrol` 4/8/10 月财报季巡检；
+  - `ledger_backtest.py` 补齐 `sh000300 / ^HSI / SPY` 基准超额收益与胜率统计（附含息/价格指数口径说明）。
+- **Phase 4（精简落地）· `ladder` 5 档阶梯 + `scenario` 概率加权赔率 + 可选 `--mid-year`**：
+  - 新增 `ladder` 子命令（基于历史中位数默认倍数、`--vol-flag` 买点 `×0.95`、`--override` 须附 `--override-reason`、强制严格单调校验）；
+  - `scenario` 新增概率加权赔率 **`pw_odds`**（修复尾部情景导致极值赔率塌陷的 Bug），新增 `复利A / 周期A / 分叉A` 键与 `ladder` 同源，旧 `S/A/B` 键保持 legacy 不漂移；
+  - `dcf` 新增可选 `--mid-year`（默认关闭，保留年末折现 3.7% 保守缓冲）；`reverse-two-stage` 对隐含前段增速 `>15%` 输出基准率定性提醒（跳过 `base_rates.json` 与 `fetch --blind`，详见 `docs/IMPROVEMENT_AUDIT_v1.8.md`）。
+
 ## v1.7.0（2026-12-25｜估值严谨性升级、新模型补齐、Token 降耗与回测闭环）
 - **确定性估值计算器 `scripts/valuation_calc.py` 全面升级（零第三方依赖，25 项离线回归测试全绿）**：
   - **新增 `batch` 批量编排模式（核心省 Token）**：支持 `--spec <file|->`（stdin 管道免留中间文件）一次跑完多模型并输出紧凑 Markdown 汇总表；支持 `@run_id.dot.path` 字段引用，内置**情景间折现率 `r` 一致性审计**与 **WACC/Ke 口径自洽审计**；配套示例 [templates/batch_spec_example.json](templates/batch_spec_example.json)。

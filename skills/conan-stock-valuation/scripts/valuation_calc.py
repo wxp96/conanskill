@@ -423,10 +423,12 @@ def cmd_sotp(args: argparse.Namespace) -> int:
 
 def cmd_dcf(args: argparse.Namespace) -> int:
     validate_numeric_args(args)
-    effective_basis = args.basis if args.basis is not None else ("fcff" if args.net_debt != 0 else "fcfe")
+    effective_basis = args.basis if args.basis is not None else ("fcff" if (args.net_debt != 0 or args.minority != 0) else "fcfe")
     if effective_basis == "fcfe" and args.net_debt != 0:
         raise ValueError("--basis fcfe cannot be combined with non-zero --net-debt; use --basis fcff for enterprise-value DCF")
-    basis_note = "口径: " + ("FCFE（股权自由现金流）" if effective_basis == "fcfe" else "FCFF（企业自由现金流，含净负债桥接）")
+    if effective_basis == "fcfe" and args.minority != 0:
+        raise ValueError("--basis fcfe cannot be combined with non-zero --minority; use --basis fcff or attributable owner_fcf for FCFE")
+    basis_note = "口径: " + ("FCFE（股权自由现金流）" if effective_basis == "fcfe" else "FCFF（企业自由现金流，含净负债/少数股东桥接）")
     if args.mode in ("forward", "reverse", "reverse-two-stage"):
         if args.fcf is None or args.fcf <= 0:
             raise ValueError("--fcf (>0) is required for --mode forward, reverse, and reverse-two-stage")
@@ -438,7 +440,7 @@ def cmd_dcf(args: argparse.Namespace) -> int:
             raise ValueError("--stage1-years must be >= 1")
         if args.r <= args.g:
             raise ValueError("--r must be strictly greater than --g")
-        target_v = args.mkt_cap + (args.net_debt if effective_basis == "fcff" else 0.0)
+        target_v = args.mkt_cap + ((args.net_debt + args.minority) if effective_basis == "fcff" else 0.0)
         if target_v <= 0:
             raise ValueError("Target value (equity/enterprise value) must be > 0")
 
@@ -452,7 +454,8 @@ def cmd_dcf(args: argparse.Namespace) -> int:
                 cf = cf * (1.0 + g1)
                 pv1 += cf / ((1.0 + r) ** t)
             tv = (cf * (1.0 + g)) / (r - g)
-            return pv1 + tv / ((1.0 + r) ** args.stage1_years)
+            total = pv1 + tv / ((1.0 + r) ** args.stage1_years)
+            return total * ((1.0 + r) ** 0.5) if args.mid_year else total
 
         def solve_g1(r_pct: float) -> float:
             lo, hi = -50.0, 100.0
@@ -493,10 +496,15 @@ def cmd_dcf(args: argparse.Namespace) -> int:
                 }
             )
         warnings = check_dcf_guardrails(args.r, args.g, args.currency, args.rf)
+        if base_g1 > 15.0:
+            warnings.append(
+                f"⚠️ 基准率提示：市场隐含前 {args.stage1_years} 年 FCF 年化增速达 {base_g1:.2f}% (>15%)，历史上大市值成熟企业持续做到该增速属极少数，须有强护城河与成长空间铁证。"
+            )
         payload = {
             "model": "dcf",
             "basis": effective_basis,
             "mode": "reverse-two-stage",
+            "mid_year": bool(args.mid_year),
             "currency": args.currency,
             "mkt_cap_yi": args.mkt_cap,
             "fcf_yi": args.fcf,
@@ -532,7 +540,7 @@ def cmd_dcf(args: argparse.Namespace) -> int:
     if args.mode == "reverse":
         if args.mkt_cap is None or args.mkt_cap <= 0:
             raise ValueError("--mkt-cap (>0) is required for --mode reverse")
-        v = args.mkt_cap + (args.net_debt if effective_basis == "fcff" else 0)
+        v = args.mkt_cap + ((args.net_debt + args.minority) if effective_basis == "fcff" else 0.0)
         if v <= 0:
             raise ValueError("Enterprise value must be > 0")
         fcf = args.fcf
@@ -541,8 +549,9 @@ def cmd_dcf(args: argparse.Namespace) -> int:
         rows = []
         for label, r_pct in zip(labels, r_list):
             r = r_pct / 100.0
-            g_simple = (r - fcf / v) * 100.0
-            g_exact = ((r * v - fcf) / (v + fcf)) * 100.0
+            v_eff = v / ((1.0 + r) ** 0.5) if args.mid_year else v
+            g_simple = (r - fcf / v_eff) * 100.0
+            g_exact = ((r * v_eff - fcf) / (v_eff + fcf)) * 100.0
             rows.append(
                 {
                     "scenario": label,
@@ -552,7 +561,7 @@ def cmd_dcf(args: argparse.Namespace) -> int:
                 }
             )
         warnings = check_dcf_guardrails(args.r, None, args.currency, args.rf)
-        payload = {"model": "dcf", "basis": effective_basis, "mode": "reverse", "currency": args.currency, "mkt_cap_yi": args.mkt_cap, "fcf_yi": fcf, "fcf_yield_pct": round(fcf / v * 100.0, 2), "warnings": warnings, "scenarios": rows}
+        payload = {"model": "dcf", "basis": effective_basis, "mode": "reverse", "mid_year": bool(args.mid_year), "currency": args.currency, "mkt_cap_yi": args.mkt_cap, "fcf_yi": fcf, "fcf_yield_pct": round(fcf / v * 100.0, 2), "warnings": warnings, "scenarios": rows}
         if effective_basis == "fcff":
             payload["ev_yi"] = round(v, 2)
         lines = [
@@ -592,14 +601,54 @@ def cmd_dcf(args: argparse.Namespace) -> int:
 
         n_years = len(stage1_fcfs)
         base_g_dec = args.g / 100.0
-        base_fcf_n1 = args.terminal_fcf if args.terminal_fcf is not None else stage1_fcfs[-1] * (1.0 + base_g_dec)
+        has_tfcf = args.terminal_fcf is not None
+        has_tnopat = args.terminal_nopat is not None
+        has_troic = args.terminal_roic is not None
+        if has_tfcf and has_tnopat and has_troic:
+            raise ValueError("Cannot specify all three of --terminal-fcf, --terminal-nopat, and --terminal-roic")
+        if has_troic and not has_tnopat:
+            raise ValueError("--terminal-roic requires --terminal-nopat")
+        if has_tnopat and args.terminal_nopat <= 0:
+            raise ValueError("--terminal-nopat must be > 0")
+        if has_troic and args.terminal_roic <= args.g:
+            raise ValueError("--terminal-roic must be strictly greater than --g")
+
+        reinvest_warnings: list[str] = []
+        implied_terminal_roic_pct: float | None = None
+        implied_terminal_roic_inf = False
+        metric_lbl = "ROIC" if effective_basis == "fcff" else "ROE"
+
+        if has_tnopat and has_troic:
+            base_fcf_n1 = args.terminal_nopat * (1.0 - args.g / args.terminal_roic)
+            implied_terminal_roic_pct = round(args.terminal_roic, 2)
+        elif has_tfcf:
+            base_fcf_n1 = args.terminal_fcf
+            if has_tnopat:
+                if args.terminal_fcf >= args.terminal_nopat:
+                    implied_terminal_roic_inf = True
+                    reinvest_warnings.append(
+                        f"⚠️ 终值再投资不足：隐含增量 {metric_lbl} = ∞（terminal FCF ≥ 终值利润），g={args.g:.2f}% 几乎没有付出再投资，若非极轻资产/负营运资本垄断生意，终值可能高估。"
+                    )
+                else:
+                    imp_roic = args.g / (1.0 - args.terminal_fcf / args.terminal_nopat)
+                    implied_terminal_roic_pct = round(imp_roic, 2)
+                    if imp_roic > 30.0:
+                        reinvest_warnings.append(
+                            f"⚠️ 终值再投资不足：隐含增量 {metric_lbl} = {imp_roic:.1f}% (>30%)，若非极轻资产/负营运资本垄断生意，终值可能低估了再投资需求。"
+                        )
+                    elif imp_roic < args.r:
+                        reinvest_warnings.append(
+                            f"⚠️ 终值增长毁灭价值：隐含增量 {metric_lbl} = {imp_roic:.1f}% < r ({args.r:.2f}%)，提高 g 反而应降低估值。"
+                        )
+        else:
+            base_fcf_n1 = stage1_fcfs[-1] * (1.0 + base_g_dec)
         if base_fcf_n1 <= 0:
             raise ValueError("Terminal Year N+1 FCF must be > 0")
 
         def two_stage_calc(r_pct: float, g_pct: float) -> dict[str, Any]:
             r = r_pct / 100.0
             g = g_pct / 100.0
-            if r <= g:
+            if r <= g or (has_tnopat and has_troic and args.terminal_roic <= g_pct):
                 return {
                     "r_pct": round(r_pct, 2),
                     "g_pct": round(g_pct, 2),
@@ -612,12 +661,18 @@ def cmd_dcf(args: argparse.Namespace) -> int:
                     "ps": None,
                     "tv_share_pct": None,
                 }
-            pv_stage1 = sum(cf / ((1.0 + r) ** t) for t, cf in enumerate(stage1_fcfs, start=1))
-            fcf_n1 = args.terminal_fcf if args.terminal_fcf is not None else stage1_fcfs[-1] * (1.0 + g)
+            mid_mult = ((1.0 + r) ** 0.5) if args.mid_year else 1.0
+            pv_stage1 = sum(cf / ((1.0 + r) ** t) for t, cf in enumerate(stage1_fcfs, start=1)) * mid_mult
+            if has_tnopat and has_troic:
+                fcf_n1 = args.terminal_nopat * (1.0 - g_pct / args.terminal_roic)
+            elif has_tfcf:
+                fcf_n1 = args.terminal_fcf
+            else:
+                fcf_n1 = stage1_fcfs[-1] * (1.0 + g)
             tv_n = fcf_n1 / (r - g)
-            pv_tv = tv_n / ((1.0 + r) ** n_years)
+            pv_tv = (tv_n / ((1.0 + r) ** n_years)) * mid_mult
             ev = pv_stage1 + pv_tv
-            eq = ev - args.net_debt
+            eq = ev - args.net_debt - args.minority
             ps = eq / args.shares
             tv_share = (pv_tv / ev * 100.0) if ev > 0 else None
             return {
@@ -635,12 +690,13 @@ def cmd_dcf(args: argparse.Namespace) -> int:
 
         base = two_stage_calc(args.r, args.g)
         r_base = args.r / 100.0
+        mid_shift = 0.5 if args.mid_year else 0.0
         stage1_schedule = [
             {
                 "year": t,
                 "fcf_yi": round(cf, 2),
-                "discount_factor": round(1.0 / ((1.0 + r_base) ** t), 4),
-                "pv_yi": round(cf / ((1.0 + r_base) ** t), 2),
+                "discount_factor": round(1.0 / ((1.0 + r_base) ** (t - mid_shift)), 4),
+                "pv_yi": round(cf / ((1.0 + r_base) ** (t - mid_shift)), 2),
             }
             for t, cf in enumerate(stage1_fcfs, start=1)
         ]
@@ -648,13 +704,15 @@ def cmd_dcf(args: argparse.Namespace) -> int:
         g_grid = [max(0.0, args.g - 1.0), args.g, args.g + 1.0]
         matrix = [two_stage_calc(rv, gv) for rv in r_grid for gv in g_grid]
 
-        warnings = check_dcf_guardrails(args.r, args.g, args.currency, args.rf)
+        warnings = check_dcf_guardrails(args.r, args.g, args.currency, args.rf) + reinvest_warnings
         payload = {
             "model": "dcf", "basis": effective_basis,
             "mode": "two-stage",
+            "mid_year": bool(args.mid_year),
             "currency": args.currency,
             "stage1_years": n_years,
             "net_debt_yi": args.net_debt,
+            "minority_yi": args.minority,
             "shares_yi": args.shares,
             "current_price": args.price,
             "warnings": warnings,
@@ -662,6 +720,10 @@ def cmd_dcf(args: argparse.Namespace) -> int:
             "base": base,
             "matrix": matrix,
         }
+        if implied_terminal_roic_pct is not None:
+            payload["implied_terminal_roic_pct"] = implied_terminal_roic_pct
+        if implied_terminal_roic_inf:
+            payload["implied_terminal_roic_inf"] = True
         upside_str = ""
         if args.price and base["ps"] is not None:
             upside = (base["ps"] / args.price - 1.0) * 100.0
@@ -720,10 +782,11 @@ def cmd_dcf(args: argparse.Namespace) -> int:
         g = g_pct / 100.0
         if r <= g:
             return {"r_pct": r_pct, "g_pct": g_pct, "ev_gordon_yi": None, "eq_gordon_yi": None, "ps_gordon": None, "ps_simple": None}
-        ev_gordon = args.fcf * (1.0 + g) / (r - g)
-        ev_simple = args.fcf / (r - g)
-        eq_gordon = ev_gordon - args.net_debt
-        eq_simple = ev_simple - args.net_debt
+        mid_mult = ((1.0 + r) ** 0.5) if args.mid_year else 1.0
+        ev_gordon = args.fcf * (1.0 + g) / (r - g) * mid_mult
+        ev_simple = args.fcf / (r - g) * mid_mult
+        eq_gordon = ev_gordon - args.net_debt - args.minority
+        eq_simple = ev_simple - args.net_debt - args.minority
         return {
             "r_pct": round(r_pct, 2),
             "g_pct": round(g_pct, 2),
@@ -742,9 +805,11 @@ def cmd_dcf(args: argparse.Namespace) -> int:
     payload = {
         "model": "dcf", "basis": effective_basis,
         "mode": "forward",
+        "mid_year": bool(args.mid_year),
         "currency": args.currency,
         "fcf_yi": args.fcf,
         "net_debt_yi": args.net_debt,
+        "minority_yi": args.minority,
         "shares_yi": args.shares,
         "current_price": args.price,
         "warnings": warnings,
@@ -941,7 +1006,9 @@ def cmd_hist_pe(args: argparse.Namespace) -> int:
 
 def cmd_hk_yield(args: argparse.Namespace) -> int:
     validate_numeric_args(args)
-    if args.a_price <= 0 or args.h_price <= 0 or args.fx <= 0 or not 0 <= args.tax_rate < 1:
+    share_type = getattr(args, "share_type", "h-share") or "h-share"
+    tax_rate = args.tax_rate if args.tax_rate is not None else (0.28 if share_type == "red-chip" else 0.20)
+    if args.a_price <= 0 or args.h_price <= 0 or args.fx <= 0 or not 0 <= tax_rate < 1:
         raise ValueError("Invalid numeric domain")
     if args.dps_cny is None and args.dps_hkd is None:
         raise ValueError("Provide either --dps-cny or --dps-hkd")
@@ -954,10 +1021,14 @@ def cmd_hk_yield(args: argparse.Namespace) -> int:
     ah_premium = (args.a_price / h_price_cny - 1.0) * 100.0
     a_yield = (dps_cny / args.a_price) * 100.0
     h_gross_yield = (dps_hkd / args.h_price) * 100.0
-    h_net_yield = h_gross_yield * (1.0 - args.tax_rate)
+    h_net_yield = h_gross_yield * (1.0 - tax_rate)
+    breakeven_ah_premium = (1.0 / (1.0 - tax_rate) - 1.0) * 100.0
 
     payload = {
         "model": "hk-yield",
+        "share_type": share_type,
+        "tax_rate_pct": round(tax_rate * 100.0, 2),
+        "breakeven_ah_premium_pct": round(breakeven_ah_premium, 2),
         "a_price_cny": args.a_price,
         "h_price_hkd": args.h_price,
         "h_price_cny": round(h_price_cny, 2),
@@ -967,6 +1038,10 @@ def cmd_hk_yield(args: argparse.Namespace) -> int:
         "h_net_yield_pct": round(h_net_yield, 2),
         "h_net_minus_a_pct": round(h_net_yield - a_yield, 2),
     }
+    tax_note = (
+        f"> **红利税口径提示**：当前按 `{share_type}` 扣 **{tax_rate*100:.0f}%** 红利税（税后股息平衡 AH 溢价约 **`{breakeven_ah_premium:.1f}%`**）。"
+        "H 股默认 `20%`（平衡溢价 `25.0%`）；**红筹居民企业**（如中海油/中移动等）须传 `--share-type red-chip` 或 `--tax-rate 0.28` 按 **28%** 核算（10% 企税 + 20% 个税，平衡溢价 **`38.9%`**）。"
+    )
     md = "\n".join(
         [
             "### AH 折溢价与港股通税后真实股息率对比",
@@ -976,7 +1051,9 @@ def cmd_hk_yield(args: argparse.Namespace) -> int:
             "| 市场口径 | 税前股息率 | 扣税后真实到手股息率 | 结论 |",
             "| :--- | :---: | :---: | :--- |",
             f"| A 股（持股满 1 年免税） | {a_yield:.2f}% | **{a_yield:.2f}%** | 基准对照组 |",
-            f"| 港股通（扣 {args.tax_rate*100:.0f}% 红利税） | {h_gross_yield:.2f}% | **{h_net_yield:.2f}%** | 港股税后较 A 股 **`{h_net_yield - a_yield:+.2f}pct`** |",
+            f"| 港股通（扣 {tax_rate*100:.0f}% 红利税） | {h_gross_yield:.2f}% | **{h_net_yield:.2f}%** | 港股税后较 A 股 **`{h_net_yield - a_yield:+.2f}pct`** |",
+            "",
+            tax_note,
         ]
     )
     return emit(payload, md, args.format)
@@ -1251,6 +1328,98 @@ def _parse_scenario_item(raw: str, is_tail: bool) -> dict[str, Any]:
     return {"name": parts[0], "value": val, "prob_pct": prob, "is_tail": is_tail}
 
 
+LADDER_MULTIPLIERS: dict[str, dict[str, float]] = {
+    "S": {"buy_low": 0.82, "buy_high": 0.91, "neutral": 1.00, "sell_low": 1.24, "sell_high": 1.38},
+    "复利A": {"buy_low": 0.77, "buy_high": 0.88, "neutral": 1.00, "sell_low": 1.23, "sell_high": 1.37},
+    "分叉A": {"buy_low": 0.74, "buy_high": 0.85, "neutral": 1.00, "sell_low": 1.23, "sell_high": 1.41},
+    "周期A": {"buy_low": 0.69, "buy_high": 0.83, "neutral": 1.00, "sell_low": 1.23, "sell_high": 1.47},
+    "B": {"buy_low": 0.68, "buy_high": 0.79, "neutral": 1.00, "sell_low": 1.22, "sell_high": 1.48},
+}
+
+
+def cmd_ladder(args: argparse.Namespace) -> int:
+    validate_numeric_args(args)
+    if args.neutral <= 0:
+        raise ValueError("--neutral must be > 0")
+    if args.price is not None and args.price <= 0:
+        raise ValueError("--price must be > 0")
+    if args.override and not (args.override_reason and args.override_reason.strip()):
+        raise ValueError("--override requires a non-empty --override-reason")
+
+    base_mults = dict(LADDER_MULTIPLIERS[args.moat])
+    if args.vol_flag:
+        base_mults["buy_low"] = round(base_mults["buy_low"] * 0.95, 4)
+        base_mults["buy_high"] = round(base_mults["buy_high"] * 0.95, 4)
+
+    tiers: dict[str, float] = {k: round(args.neutral * m, 2) for k, m in base_mults.items()}
+    overridden: list[str] = []
+    if args.override:
+        for pair in args.override.split(","):
+            pair = pair.strip()
+            if not pair:
+                continue
+            if "=" not in pair:
+                raise ValueError(f"Invalid --override token {pair!r}; expected key=value")
+            k, v_str = [x.strip() for x in pair.split("=", 1)]
+            if k not in tiers:
+                raise ValueError(f"Unknown ladder tier {k!r}; allowed: {', '.join(tiers.keys())}")
+            val = require_finite(float(v_str), f"override {k}")
+            if val <= 0:
+                raise ValueError(f"Override value for {k} must be > 0")
+            tiers[k] = round(val, 2)
+            overridden.append(k)
+
+    ordered_vals = [tiers["buy_low"], tiers["buy_high"], tiers["neutral"], tiers["sell_low"], tiers["sell_high"]]
+    if not (ordered_vals[0] < ordered_vals[1] < ordered_vals[2] < ordered_vals[3] < ordered_vals[4]):
+        raise ValueError(
+            f"ladder must be strictly increasing: buy_low={ordered_vals[0]}, buy_high={ordered_vals[1]}, "
+            f"neutral={ordered_vals[2]}, sell_low={ordered_vals[3]}, sell_high={ordered_vals[4]}"
+        )
+
+    eff_mults = {k: round(tiers[k] / tiers["neutral"], 4) for k in ("buy_low", "buy_high", "neutral", "sell_low", "sell_high")}
+    zone: str | None = None
+    if args.price is not None:
+        p = args.price
+        if p < tiers["buy_low"]:
+            zone = "买点下方"
+        elif p <= tiers["buy_high"]:
+            zone = "买点区"
+        elif p < tiers["neutral"]:
+            zone = "买点上沿~中性"
+        elif p < tiers["sell_low"]:
+            zone = "中性~卖点"
+        elif p <= tiers["sell_high"]:
+            zone = "卖点区"
+        else:
+            zone = "卖点上方"
+
+    payload: dict[str, Any] = {
+        "model": "ladder",
+        "moat": args.moat,
+        "vol_flag": bool(args.vol_flag),
+        "tiers": tiers,
+        "multipliers": eff_mults,
+        "overridden": overridden,
+        "override_reason": args.override_reason.strip() if args.override_reason else None,
+        "price": round(args.price, 2) if args.price is not None else None,
+        "zone": zone,
+    }
+    lines = [
+        f"### 确定性 5 档买卖点阶梯（护城河 `{args.moat}`{' · 高波拉宽买点×0.95' if args.vol_flag else ''}）",
+        "",
+        f"`买点下沿 {tiers['buy_low']:.2f} < 买点上沿 {tiers['buy_high']:.2f} < 中性价值 {tiers['neutral']:.2f} < 卖点下沿 {tiers['sell_low']:.2f} < 卖点上沿 {tiers['sell_high']:.2f}`",
+        "",
+        f"- **倍数**：`{eff_mults['buy_low']:.2f}x / {eff_mults['buy_high']:.2f}x / 1.00x / {eff_mults['sell_low']:.2f}x / {eff_mults['sell_high']:.2f}x`",
+    ]
+    if zone is not None:
+        lines.append(f"- **现价定位**：`{args.price:.2f}` → **`{zone}`**")
+    if overridden:
+        lines.append(f"- **人工覆盖**：`{', '.join(overridden)}` ｜ 理由：{payload['override_reason']}")
+    if args.moat == "B":
+        lines.append("- *B 级卖出提醒：按护城河纪律，涨回中性价值附近（95%~110%）须先兑现 50%，sell_low/sell_high 为清仓参考上沿。*")
+    return emit(payload, "\n".join(lines), args.format)
+
+
 def cmd_scenario(args: argparse.Namespace) -> int:
     validate_numeric_args(args)
     if args.price <= 0:
@@ -1270,15 +1439,25 @@ def cmd_scenario(args: argparse.Namespace) -> int:
     downside_pct = max(0.0, (args.price - min_v) / args.price * 100.0)
     upside_pct = (max_v - args.price) / args.price * 100.0
     ratio = (upside_pct / downside_pct) if downside_pct > 0 else None
+    exp_up = sum((c["prob_pct"] / 100.0) * max(c["value"] - args.price, 0.0) for c in cases)
+    exp_dn = sum((c["prob_pct"] / 100.0) * max(args.price - c["value"], 0.0) for c in cases)
+    pw_odds = round(exp_up / exp_dn, 2) if exp_dn > 0 else None
     prob_below = sum(c["prob_pct"] for c in cases if c["value"] < args.price)
 
-    mos_map = {"S": 0.10, "A": 0.20, "B": 0.35}
+    mos_map = {
+        "S": 0.10,
+        "A": 0.20,
+        "B": 0.35,
+        "复利A": round(1.0 - LADDER_MULTIPLIERS["复利A"]["buy_high"], 4),
+        "周期A": round(1.0 - LADDER_MULTIPLIERS["周期A"]["buy_high"], 4),
+        "分叉A": round(1.0 - LADDER_MULTIPLIERS["分叉A"]["buy_high"], 4),
+    }
     mos = mos_map[args.moat] if args.moat else None
     buy_price = (expected_value * (1.0 - mos)) if mos is not None else None
     verdict: str | None = None
     if mos is not None and buy_price is not None:
         required_ev_to_price = 1.0 / (1.0 - mos)
-        if round(ev_to_price, 4) >= round(required_ev_to_price, 4) and (ratio is None or round(ratio, 4) >= 2.0):
+        if round(ev_to_price, 4) >= round(required_ev_to_price, 4) and (pw_odds is None or round(pw_odds, 4) >= 2.0):
             verdict = "击球区（参考）"
         elif round(ev_to_price, 4) >= 1.0:
             verdict = "合理观望（参考）"
@@ -1295,16 +1474,18 @@ def cmd_scenario(args: argparse.Namespace) -> int:
         "upside_pct": round(upside_pct, 2),
         "downside_pct": round(downside_pct, 2),
         "upside_downside_ratio": round(ratio, 2) if ratio is not None else None,
+        "pw_odds": pw_odds,
         "prob_below_price_pct": round(prob_below, 2),
         "mos_pct": round(mos * 100.0, 1) if mos is not None else None,
         "buy_price": round(buy_price, 2) if buy_price is not None else None,
         "verdict": verdict,
     }
-    ratio_str = f"**`{ratio:.2f}x`**" if ratio is not None else "**`无下行`**"
+    pw_str = f"**`{pw_odds:.2f}x`**" if pw_odds is not None else "**`无下行`**"
+    ratio_str = f"`{ratio:.2f}x`" if ratio is not None else "`无下行`"
     lines = [
         "### 概率加权期望价值与赔率参考",
         "",
-        f"- **现价**：`{args.price:.2f}` ｜ **期望价值 $E[V]$**：**`{expected_value:.2f}`**（`E[V]/P = {ev_to_price:.2f}x`，上行空间 `{upside_pct:+.2f}%` / 最大下行 `-{downside_pct:.2f}%`，赔率 {ratio_str}，低于现价情景概率 `{prob_below:.1f}%`）",
+        f"- **现价**：`{args.price:.2f}` ｜ **期望价值 $E[V]$**：**`{expected_value:.2f}`**（`E[V]/P = {ev_to_price:.2f}x`，概率加权赔率 {pw_str}，极值赔率参考 {ratio_str}，低于现价情景概率 `{prob_below:.1f}%`）",
     ]
     if args.moat and buy_price is not None and verdict is not None:
         lines.append(
@@ -1647,7 +1828,11 @@ def _summarize_batch_run(cmd: str, payload: dict[str, Any]) -> tuple[str, str]:
     if cmd == "hk-yield":
         return f"AH溢价={payload.get('ah_premium_pct')}%", f"A={payload.get('a_gross_yield_pct')}% / H税后=**{payload.get('h_net_yield_pct')}%**"
     if cmd == "scenario":
-        return f"现价={payload.get('price')}", f"E[V]=**{payload.get('expected_value')}** 赔率={payload.get('upside_downside_ratio')}x"
+        return f"现价={payload.get('price')}", f"E[V]=**{payload.get('expected_value')}** 概率赔率={payload.get('pw_odds')}x"
+    if cmd == "ladder":
+        t = payload.get("tiers", {})
+        z = f" ({payload['zone']})" if payload.get("zone") else ""
+        return f"moat={payload.get('moat')} 中性={t.get('neutral')}", f"买`{t.get('buy_low')}~{t.get('buy_high')}` / 卖`{t.get('sell_low')}~{t.get('sell_high')}`{z}"
     return cmd, "OK"
 
 
@@ -1669,6 +1854,8 @@ def cmd_batch(args: argparse.Namespace) -> int:
         run_id = str(item.get("id") or f"run_{idx+1}")
         cmd = str(item.get("cmd") or "")
         scenario_tag = item.get("scenario")
+        fcf_basis_tag = item.get("fcf_basis")
+        g_override_reason = item.get("g_override_reason")
         if not cmd or cmd == "batch":
             run_outputs.append({"id": run_id, "cmd": cmd, "scenario": scenario_tag, "error": f"Invalid batch subcommand: {cmd!r}"})
             continue
@@ -1681,7 +1868,12 @@ def cmd_batch(args: argparse.Namespace) -> int:
                 sub_args.func(sub_args)
             sub_payload = json.loads(buf.getvalue())
             results_by_id[run_id] = sub_payload
-            run_outputs.append({"id": run_id, "cmd": cmd, "scenario": scenario_tag, "payload": sub_payload})
+            ro_entry: dict[str, Any] = {"id": run_id, "cmd": cmd, "scenario": scenario_tag, "payload": sub_payload}
+            if fcf_basis_tag:
+                ro_entry["fcf_basis"] = str(fcf_basis_tag)
+            if g_override_reason:
+                ro_entry["g_override_reason"] = str(g_override_reason)
+            run_outputs.append(ro_entry)
             for w in sub_payload.get("warnings", []):
                 warnings.append(f"[{run_id}] {w}")
         except Exception as exc:
@@ -1689,6 +1881,7 @@ def cmd_batch(args: argparse.Namespace) -> int:
 
     # Consistency audits
     dcf_r_by_basis: dict[str, set[float]] = {}
+    dcf_g_vals: list[float] = []
     wacc_ref: dict[str, Any] | None = None
     for ro in run_outputs:
         if "payload" not in ro:
@@ -1696,12 +1889,21 @@ def cmd_batch(args: argparse.Namespace) -> int:
         p = ro["payload"]
         if ro["cmd"] == "wacc" and wacc_ref is None:
             wacc_ref = p
-        if ro["cmd"] == "dcf" and p.get("mode") in ("forward", "two-stage"):
+        if ro["cmd"] == "dcf":
             basis = str(p.get("basis", ""))
-            r_val = p.get("base", {}).get("r_pct")
-            if r_val is not None:
-                if ro.get("scenario"):
+            if basis == "fcfe" and ro.get("fcf_basis") == "fcff_proxy":
+                warnings.append(f"⚠️ [{ro['id']}] FCFE 估值误用 FCFF 口径现金流 (fcf_basis=fcff_proxy)，请改用 owner_fcf。")
+            g_val = p.get("base", {}).get("g_pct") if p.get("mode") in ("forward", "two-stage") else p.get("g_pct")
+            if g_val is not None and not ro.get("g_override_reason"):
+                dcf_g_vals.append(float(g_val))
+            if p.get("mode") in ("forward", "two-stage"):
+                r_val = p.get("base", {}).get("r_pct")
+                if r_val is not None and ro.get("scenario"):
                     dcf_r_by_basis.setdefault(basis, set()).add(float(r_val))
+    if len(set(dcf_g_vals)) > 1:
+        warnings.append(
+            f"⚠️ 主/校验模型永续增速不一致 (g={sorted(set(dcf_g_vals))}%)：除非口径不同（FCFF/FCFE 可差 ≤0.5pct）须写明原因。"
+        )
     for basis, r_set in dcf_r_by_basis.items():
         if len(r_set) > 1:
             warnings.append(
@@ -1764,14 +1966,18 @@ def cmd_batch(args: argparse.Namespace) -> int:
             lines.append(f"| `{ro['id']}` | `{ro['cmd']}` | — | ❌ {ro['error']} |")
         else:
             inp, res = _summarize_batch_run(ro["cmd"], ro["payload"])
+            if ro.get("fcf_basis"):
+                inp = f"{inp} [{ro['fcf_basis']}]"
+            if ro.get("g_override_reason"):
+                inp = f"{inp} (g豁免:{ro['g_override_reason']})"
             lines.append(f"| `{ro['id']}` | `{ro['cmd']}` | {inp} | {res} |")
     if scenario_payload is not None:
-        ratio = scenario_payload.get("upside_downside_ratio")
-        ratio_s = f"{ratio:.2f}x" if ratio is not None else "无下行"
+        pw = scenario_payload.get("pw_odds")
+        ratio_s = f"{pw:.2f}x" if pw is not None else "无下行"
         moat_s = f" ｜ 参考买点 `{scenario_payload['buy_price']}` ({scenario_payload['verdict']})" if scenario_payload.get("verdict") else ""
         lines.append("")
         lines.append(
-            f"- **概率加权参考**：$E[V]$ = **`{scenario_payload['expected_value']}`**（`E[V]/P={scenario_payload['ev_to_price']:.2f}x`，赔率 `{ratio_s}`{moat_s}）"
+            f"- **概率加权参考**：$E[V]$ = **`{scenario_payload['expected_value']}`**（`E[V]/P={scenario_payload['ev_to_price']:.2f}x`，概率加权赔率 `{ratio_s}`{moat_s}）"
         )
     if warnings:
         lines.append("")
@@ -1842,11 +2048,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_dcf.add_argument("--stage1-years", type=int, default=5, help="Stage-1 years when projecting from --fcf (two-stage/reverse-two-stage)")
     p_dcf.add_argument("--stage1-g", type=float, default=10.0, help="Stage-1 annual FCF growth %% when projecting from --fcf")
     p_dcf.add_argument("--terminal-fcf", type=float, default=None, help="Optional Year N+1 steady FCF in 亿 (two-stage)")
+    p_dcf.add_argument("--terminal-nopat", type=float, default=None, help="Optional Year N+1 steady NOPAT (FCFF) or Net Income (FCFE) in 亿 (two-stage)")
+    p_dcf.add_argument("--terminal-roic", type=float, default=None, help="Optional steady incremental ROIC/ROE in %% to derive terminal FCF = NOPAT*(1-g/ROIC)")
     p_dcf.add_argument("--net-debt", type=float, default=0.0, help="Net debt (亿, forward/two-stage/fcff reverse)")
+    p_dcf.add_argument("--minority", type=float, default=0.0, help="Minority interest value (亿, FCFF only)")
     p_dcf.add_argument("--shares", type=float, default=None, help="Total shares (亿股, forward/two-stage)")
     p_dcf.add_argument("--mkt-cap", type=float, default=None, help="Current market cap (亿, reverse/reverse-two-stage)")
     p_dcf.add_argument("--price", type=float, default=None, help="Current share price (forward/two-stage)")
     p_dcf.add_argument("--currency", choices=["CNY", "USD", "HKD"], default=None, help="Optional currency for C1 r/g guardrail audit")
+    p_dcf.add_argument("--mid-year", action="store_true", default=False, help="Optional mid-year discounting convention (off by default)")
     add_fmt(p_dcf)
     p_dcf.set_defaults(func=cmd_dcf)
 
@@ -1898,7 +2108,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_hk.add_argument("--fx", type=float, required=True, help="HKD to CNY rate (e.g. 0.915)")
     p_hk.add_argument("--dps-cny", type=float, default=None)
     p_hk.add_argument("--dps-hkd", type=float, default=None)
-    p_hk.add_argument("--tax-rate", type=float, default=0.20)
+    p_hk.add_argument("--share-type", choices=["h-share", "red-chip"], default="h-share", help="h-share=20%% dividend tax (default); red-chip=28%% (10%% CIT + 20%% IIT)")
+    p_hk.add_argument("--tax-rate", type=float, default=None, help="Explicit dividend tax rate override (defaults to 0.20 for h-share, 0.28 for red-chip)")
     add_fmt(p_hk)
     p_hk.set_defaults(func=cmd_hk_yield)
 
@@ -1921,9 +2132,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_sc.add_argument("--price", type=float, required=True, help="Current share price")
     p_sc.add_argument("--case", action="append", default=[], help="Repeatable name:value:prob")
     p_sc.add_argument("--tail", action="append", default=[], help="Repeatable C3 tail scenario name:value:prob")
-    p_sc.add_argument("--moat", choices=["S", "A", "B"], default=None, help="Optional moat grade for reference MOS")
+    p_sc.add_argument("--moat", choices=["S", "A", "B", "复利A", "周期A", "分叉A"], default=None, help="Optional moat grade for reference MOS (S/A/B are legacy; 复利A/周期A/分叉A match ladder)")
     add_fmt(p_sc)
     p_sc.set_defaults(func=cmd_scenario)
+
+    p_lad = sub.add_parser("ladder", help="Deterministic 5-tier buy/neutral/sell ladder with strict monotonicity guard")
+    p_lad.add_argument("--neutral", type=float, required=True, help="Neutral intrinsic value per share")
+    p_lad.add_argument("--moat", choices=["S", "复利A", "周期A", "分叉A", "B"], required=True, help="Moat grade")
+    p_lad.add_argument("--vol-flag", action="store_true", default=False, help="High-volatility flag (widens buy tiers by x0.95)")
+    p_lad.add_argument("--price", type=float, default=None, help="Optional current share price to classify zone")
+    p_lad.add_argument("--override", type=str, default=None, help="Comma-separated tier overrides (e.g. buy_low=75,buy_high=86)")
+    p_lad.add_argument("--override-reason", type=str, default=None, help="Mandatory justification when --override is used")
+    add_fmt(p_lad)
+    p_lad.set_defaults(func=cmd_ladder)
 
     p_rim = sub.add_parser("rim", help="Residual Income Model and theoretical PB for banks/financials")
     p_rim.add_argument("--bvps", type=float, required=True, help="Book value per share")

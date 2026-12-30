@@ -246,6 +246,19 @@ class ValuationCalcTests(unittest.TestCase):
                 self.assertEqual(data["h_net_minus_a_pct"], 2)
         self.rejects(args + ["--dps-cny", 0.8, "--dps-hkd", 1.1], "Conflicting dual DPS")
 
+    def test_hk_yield_red_chip_preset_and_override(self):
+        base_args = ["hk-yield", "--a-price", 10, "--h-price", 8, "--fx", 0.8, "--dps-hkd", 1]
+        rc = self.cli(*base_args, "--share-type", "red-chip")
+        self.assertEqual(rc["share_type"], "red-chip")
+        self.assertEqual(rc["tax_rate_pct"], 28.0)
+        self.assertEqual(rc["breakeven_ah_premium_pct"], 38.89)
+        self.assertEqual(rc["h_net_yield_pct"], 9.0)
+        self.assertEqual(rc["h_net_minus_a_pct"], 1.0)
+        # Explicit --tax-rate overrides preset
+        ov = self.cli(*base_args, "--share-type", "red-chip", "--tax-rate", 0.1)
+        self.assertEqual(ov["tax_rate_pct"], 10.0)
+        self.assertEqual(ov["h_net_yield_pct"], 11.25)
+
     def test_terminal_pe_and_c1_c2_guardrails(self):
         data = self.cli("terminal-pe", "--roic", 15, "--g", 3, "--r", 10, "--currency", "USD")
         base = data["base"]
@@ -420,6 +433,147 @@ class ValuationCalcTests(unittest.TestCase):
         res = json.loads(proc.stdout)
         self.assertIn("error", res["runs"][2])
         self.assertTrue(any("情景间折现率不一致" in w for w in res["warnings"]))
+
+    def test_dcf_fcff_minority(self):
+        base = self.cli(
+            "dcf", "--mode", "two-stage", "--basis", "fcff",
+            "--stage1-fcfs", "100,100,100,100,100", "--terminal-fcf", 80,
+            "--r", 8, "--g", 3, "--shares", 1,
+        )
+        with_min = self.cli(
+            "dcf", "--mode", "two-stage", "--basis", "fcff",
+            "--stage1-fcfs", "100,100,100,100,100", "--terminal-fcf", 80,
+            "--r", 8, "--g", 3, "--shares", 1, "--minority", 100,
+        )
+        self.assertAlmostEqual(base["base"]["ps"] - with_min["base"]["ps"], 100.0, delta=0.01)
+        self.rejects(
+            ["dcf", "--mode", "forward", "--basis", "fcfe", "--fcf", 100, "--r", 8, "--g", 3, "--shares", 1, "--minority", 50],
+            "minority",
+        )
+
+    def test_terminal_roic_golden(self):
+        derived = self.cli(
+            "dcf", "--mode", "two-stage", "--basis", "fcfe",
+            "--stage1-fcfs", "100,100,100,100,100",
+            "--terminal-nopat", 100, "--terminal-roic", 15,
+            "--r", 8, "--g", 3, "--shares", 1,
+        )
+        self.assertAlmostEqual(derived["base"]["ps"], 1488.2, delta=0.05)
+        self.assertEqual(derived["implied_terminal_roic_pct"], 15.0)
+        self.rejects(
+            ["dcf", "--mode", "two-stage", "--stage1-fcfs", "100,100", "--terminal-fcf", 80, "--terminal-nopat", 100, "--terminal-roic", 15, "--r", 8, "--g", 3, "--shares", 1],
+            "all three",
+        )
+
+    def test_terminal_roic_implied_warning(self):
+        warn_case = self.cli(
+            "dcf", "--mode", "two-stage", "--basis", "fcff",
+            "--stage1-fcfs", "100,100,100,100,100",
+            "--terminal-fcf", 98, "--terminal-nopat", 100,
+            "--r", 8, "--g", 3, "--shares", 1,
+        )
+        self.assertTrue(any("再投资不足" in w for w in warn_case["warnings"]))
+        ok_case = self.cli(
+            "dcf", "--mode", "two-stage", "--basis", "fcff",
+            "--stage1-fcfs", "100,100,100,100,100",
+            "--terminal-fcf", 80, "--terminal-nopat", 100,
+            "--r", 8, "--g", 3, "--shares", 1,
+        )
+        self.assertFalse(any("再投资不足" in w for w in ok_case["warnings"]))
+        self.assertAlmostEqual(ok_case["implied_terminal_roic_pct"], 15.0, delta=0.01)
+
+    def test_batch_g_and_fcf_basis_audits_and_example_clean(self):
+        spec_bad = {
+            "runs": [
+                {"id": "d1", "cmd": "dcf", "fcf_basis": "fcff_proxy", "args": {"mode": "forward", "basis": "fcfe", "fcf": 100, "r": 8.0, "g": 2.0, "shares": 10}},
+                {"id": "d2", "cmd": "dcf", "fcf_basis": "owner_fcf", "args": {"mode": "forward", "basis": "fcfe", "fcf": 100, "r": 8.0, "g": 1.5, "shares": 10}},
+            ]
+        }
+        proc = subprocess.run(
+            [sys.executable, "-B", str(SCRIPT), "batch", "--spec", "-", "--format", "json"],
+            input=json.dumps(spec_bad), capture_output=True, text=True, encoding="utf-8", timeout=10,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        res = json.loads(proc.stdout)
+        self.assertTrue(any("永续增速不一致" in w for w in res["warnings"]))
+        self.assertTrue(any("误用 FCFF 口径" in w for w in res["warnings"]))
+
+        # g_override_reason suppresses g mismatch warning
+        spec_exempt = {
+            "runs": [
+                {"id": "d1", "cmd": "dcf", "fcf_basis": "owner_fcf", "args": {"mode": "forward", "basis": "fcfe", "fcf": 100, "r": 8.0, "g": 2.0, "shares": 10}},
+                {"id": "d2", "cmd": "dcf", "fcf_basis": "owner_fcf", "g_override_reason": "保守底线校验", "args": {"mode": "forward", "basis": "fcfe", "fcf": 100, "r": 8.0, "g": 1.5, "shares": 10}},
+            ]
+        }
+        proc2 = subprocess.run(
+            [sys.executable, "-B", str(SCRIPT), "batch", "--spec", "-", "--format", "json"],
+            input=json.dumps(spec_exempt), capture_output=True, text=True, encoding="utf-8", timeout=10,
+        )
+        res2 = json.loads(proc2.stdout)
+        self.assertFalse(any("永续增速不一致" in w for w in res2["warnings"]))
+
+        # Official example spec has zero warnings
+        ex_path = SCRIPT.parent.parent / "templates" / "batch_spec_example.json"
+        ex_res = self.cli("batch", "--spec", str(ex_path))
+        self.assertEqual(ex_res["warnings"], [])
+
+    def test_ladder_defaults_vol_and_monotonic_guard(self):
+        base = self.cli("ladder", "--neutral", 100, "--moat", "复利A", "--price", 85)
+        self.assertEqual(
+            [base["tiers"][k] for k in ("buy_low", "buy_high", "neutral", "sell_low", "sell_high")],
+            [77.0, 88.0, 100.0, 123.0, 137.0],
+        )
+        self.assertEqual(base["zone"], "买点区")
+
+        vol = self.cli("ladder", "--neutral", 100, "--moat", "复利A", "--vol-flag")
+        self.assertAlmostEqual(vol["tiers"]["buy_low"], 73.15, delta=0.01)
+        self.assertAlmostEqual(vol["tiers"]["buy_high"], 83.6, delta=0.01)
+
+        # Non-monotonic override (ADBE-style) rejected
+        self.rejects(
+            ["ladder", "--neutral", 100, "--moat", "B", "--override", "sell_low=95", "--override-reason", "bad"],
+            "strictly increasing",
+        )
+        # Override without reason rejected
+        self.rejects(
+            ["ladder", "--neutral", 100, "--moat", "复利A", "--override", "buy_high=90"],
+            "override-reason",
+        )
+
+    def test_scenario_pw_odds_and_new_moat_keys(self):
+        data = self.cli(
+            "scenario", "--price", 25,
+            "--case", "bear:20:25", "--case", "base:30:50", "--case", "bull:40:25",
+            "--moat", "复利A",
+        )
+        self.assertAlmostEqual(data["pw_odds"], 5.0, delta=0.01)
+        self.assertAlmostEqual(data["mos_pct"], 12.0, delta=0.1)
+        self.assertEqual(data["verdict"], "击球区（参考）")
+
+        # Legacy A key still uses 20% MOS
+        legacy = self.cli(
+            "scenario", "--price", 25,
+            "--case", "bear:20:25", "--case", "base:30:50", "--case", "bull:40:25",
+            "--moat", "A",
+        )
+        self.assertEqual(legacy["mos_pct"], 20.0)
+
+    def test_dcf_mid_year_and_reverse_base_rate_hint(self):
+        mid = self.cli(
+            "dcf", "--mode", "two-stage",
+            "--stage1-fcfs", "100,100,100,100,100", "--terminal-fcf", 80,
+            "--r", 8, "--g", 3, "--shares", 1, "--mid-year",
+        )
+        self.assertAlmostEqual(mid["base"]["ps"], 1546.58, delta=0.1)
+        self.assertTrue(mid["mid_year"])
+
+        # Round-trip reverse-two-stage with mid-year
+        rev_mid = self.cli(
+            "dcf", "--mode", "reverse-two-stage",
+            "--fcf", 100, "--mkt-cap", 4000, "--stage1-years", 5, "--r", 9, "--g", 3, "--mid-year",
+        )
+        self.assertTrue(rev_mid["mid_year"])
+        self.assertTrue(any("基准率提示" in w for w in rev_mid["warnings"]))
 
 
 if __name__ == "__main__":

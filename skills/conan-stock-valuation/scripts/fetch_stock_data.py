@@ -34,7 +34,7 @@ import requests
 import yfinance as yf
 
 CACHE_DIR = Path.home() / ".cache" / "conan_stock_data"
-CACHE_SCHEMA_VERSION = "v4"
+CACHE_SCHEMA_VERSION = "v5"
 SUBUNIT_CURRENCIES = {"GBp": ("GBP", 0.01), "ZAc": ("ZAR", 0.01), "ILA": ("ILS", 0.01)}
 INTL_SUFFIXES = (
     ".KS",
@@ -85,6 +85,88 @@ def _fetch_error(pending, fetch_errors, message):
     pending.append(message)
     if fetch_errors is not None:
         fetch_errors.append(message)
+
+
+def compute_fcf_calibers(
+    ocf: float | None,
+    capex: float | None,
+    *,
+    interest_exp: float | None = None,
+    tax_rate_pct: float | None = None,
+    lease_cash: float | None = None,
+    np_total: float | None = None,
+    np_parent: float | None = None,
+    sbc: float | None = None,
+    interest_in_ocf: bool | None,
+) -> dict[str, Any]:
+    """Split headline FCF into FCFF proxy, FCFE proxy, and owner FCF (attributable - SBC).
+
+    interest_in_ocf:
+      - False: CAS (A-share), interest paid is in financing activities -> OCF-CapEx is closer to FCFF.
+      - True: US GAAP, interest paid is in operating activities -> OCF-CapEx is closer to FCFE.
+      - None: HK/IFRS where IAS 7 allows operating or financing classification -> do not force interest adjustment.
+    """
+    flags: list[str] = []
+    if ocf is None or capex is None:
+        flags.append("OCF/CapEx 缺失（待核查）")
+        return {
+            "fcff_proxy": None,
+            "fcfe_proxy": None,
+            "owner_fcf": None,
+            "parent_share": None,
+            "flags": flags,
+        }
+
+    base_fcf = ocf - capex
+    if tax_rate_pct is None:
+        t = 0.25
+    else:
+        t = min(max(tax_rate_pct / 100.0, 0.0), 0.40)
+
+    lease_eff = lease_cash if lease_cash is not None else 0.0
+    int_eff = interest_exp if interest_exp is not None else 0.0
+    if interest_exp is None and interest_in_ocf is not None:
+        flags.append("利息费用缺失（按0近似，待核查）")
+
+    if interest_in_ocf is False:
+        fcff_proxy = round(base_fcf, 2)
+        fcfe_proxy = round(base_fcf - int_eff * (1.0 - t) - lease_eff, 2)
+    elif interest_in_ocf is True:
+        fcff_proxy = round(base_fcf + int_eff * (1.0 - t), 2)
+        fcfe_proxy = round(base_fcf - lease_eff, 2)
+    else:
+        fcff_proxy = round(base_fcf, 2)
+        fcfe_proxy = round(base_fcf - lease_eff, 2)
+        flags.append("港股 IFRS 利息归类自选（经营/筹资），FCFF/FCFE 代理未调利息（待核查）")
+
+    parent_share: float | None = None
+    if np_total is None or np_parent is None or np_total <= 0:
+        flags.append("归母比例待核查")
+    else:
+        raw_share = np_parent / np_total
+        if raw_share > 1.0:
+            parent_share = 1.0
+            flags.append("少数股东亏损/归母比异常（按1.0截断，待核查）")
+        elif raw_share < 0.0:
+            parent_share = 0.0
+            flags.append("归母净利为负（归母比按0截断，待核查）")
+        else:
+            parent_share = round(raw_share, 4)
+
+    if sbc is None and interest_in_ocf is not False:
+        flags.append("SBC 缺失（待核查）")
+
+    owner_fcf: float | None = None
+    if fcfe_proxy is not None and parent_share is not None:
+        owner_fcf = round(fcfe_proxy * parent_share - (sbc or 0.0), 2)
+
+    return {
+        "fcff_proxy": fcff_proxy,
+        "fcfe_proxy": fcfe_proxy,
+        "owner_fcf": owner_fcf,
+        "parent_share": parent_share,
+        "flags": flags,
+    }
 
 
 def currency_unit_label(currency: str | None) -> str:
@@ -499,6 +581,32 @@ def fetch_a_share(code6: str, years: int, pending: list[str], fetch_errors: list
         fcf = round(ocf - capex, 2) if (ocf is not None and capex is not None) else None
         ocf_np_ratio = round(ocf / np_parent * 100.0, 1) if (ocf is not None and np_parent and np_parent != 0) else None
 
+        interest_exp_raw = None
+        if r_lrb is not None:
+            interest_exp_raw = safe_float(r_lrb.get("FE_INTEREST_EXPENSE"))
+            if interest_exp_raw is None:
+                interest_exp_raw = safe_float(r_lrb.get("INTEREST_EXPENSE"))
+        interest_exp_yi = to_yi(abs(interest_exp_raw)) if interest_exp_raw is not None else None
+        total_profit_raw = safe_float(r_lrb.get("TOTAL_PROFIT")) if r_lrb is not None else None
+        income_tax_raw = safe_float(r_lrb.get("INCOME_TAX")) if r_lrb is not None else None
+        eff_tax_pct = (income_tax_raw / total_profit_raw * 100.0) if (total_profit_raw and total_profit_raw > 0 and income_tax_raw is not None) else None
+        np_total_yi = to_yi(safe_float(r_lrb.get("NETPROFIT"))) if r_lrb is not None else None
+        lease_proxy_raw = safe_float(r_xjll.get("USERIGHT_ASSET_AMORTIZE")) if r_xjll is not None else None
+        lease_cash_yi = to_yi(abs(lease_proxy_raw)) if lease_proxy_raw is not None else None
+        fcf_cal = compute_fcf_calibers(
+            ocf,
+            capex,
+            interest_exp=interest_exp_yi,
+            tax_rate_pct=eff_tax_pct,
+            lease_cash=lease_cash_yi,
+            np_total=np_total_yi,
+            np_parent=np_parent,
+            sbc=None,
+            interest_in_ocf=False,
+        )
+        if lease_cash_yi is not None and lease_cash_yi > 0:
+            fcf_cal["flags"].append("租赁本金以使用权资产折旧近似")
+
         da_yi = None
         if r_xjll is not None:
             da_parts: list[float] = []
@@ -561,6 +669,11 @@ def fetch_a_share(code6: str, years: int, pending: list[str], fetch_errors: list
                 "ocf_yi": ocf,
                 "capex_yi": capex,
                 "fcf_yi": fcf,
+                "fcff_proxy_yi": fcf_cal["fcff_proxy"],
+                "fcfe_proxy_yi": fcf_cal["fcfe_proxy"],
+                "owner_fcf_yi": fcf_cal["owner_fcf"],
+                "parent_share": fcf_cal["parent_share"],
+                "fcf_flags": fcf_cal["flags"],
                 "ocf_np_ratio_pct": ocf_np_ratio,
                 "da_yi": da_yi,
                 "da_np_ratio_pct": da_np_ratio,
@@ -674,6 +787,24 @@ def _extract_yf_row_metrics(
     gp_raw = pick_row(inc, ("Gross Profit",), col)
     op_inc_raw = pick_row(inc, ("Operating Income", "EBIT"), col)
     np_raw = pick_row(inc, ("Net Income", "Net Income Common Stockholders"), col)
+    np_total_raw = pick_row(inc, ("Net Income Including Noncontrolling Interests",), col)
+    if np_total_raw is None and np_raw is not None:
+        mi_raw = pick_row(inc, ("Minority Interests",), col)
+        if mi_raw is None or mi_raw == 0:
+            np_total_raw = np_raw
+    int_exp_raw = pick_row(inc, ("Interest Expense", "Interest Expense Non Operating"), col)
+    if int_exp_raw is None:
+        int_paid_cf = pick_row(cf, ("Interest Paid Supplemental Data",), col)
+        if int_paid_cf is not None:
+            int_exp_raw = abs(int_paid_cf)
+    else:
+        int_exp_raw = abs(int_exp_raw)
+    pretax_raw = pick_row(inc, ("Pretax Income",), col)
+    tax_prov_raw = pick_row(inc, ("Tax Provision",), col)
+    tax_rate_calc = pick_row(inc, ("Tax Rate For Calcs",), col)
+    sbc_raw = pick_row(cf, ("Stock Based Compensation",), col)
+    lease_raw = pick_row(cf, ("Repayment Of Lease Liabilities", "Payment Of Lease Liabilities"), col)
+    lease_abs = abs(lease_raw) if lease_raw is not None else None
     rd_raw = pick_row(inc, ("Research And Development",), col)
 
     rev_prev = pick_row(inc, ("Total Revenue", "Operating Revenue"), prev_col) if prev_col is not None else None
@@ -730,6 +861,13 @@ def _extract_yf_row_metrics(
         "fcf_raw": fcf_raw,
         "da_raw": da_raw,
         "buyback_raw": buyback_raw,
+        "np_total_raw": np_total_raw,
+        "int_exp_raw": int_exp_raw,
+        "pretax_raw": pretax_raw,
+        "tax_prov_raw": tax_prov_raw,
+        "tax_rate_calc": tax_rate_calc,
+        "sbc_raw": sbc_raw,
+        "lease_abs": lease_abs,
     }
 
 
@@ -738,6 +876,7 @@ def _build_yf_record_dict(
     is_annual: bool,
     is_ttm: bool,
     m: dict[str, Any],
+    market: str = "US",
 ) -> dict[str, Any]:
     rev_raw = m["rev_raw"]
     gp_raw = m["gp_raw"]
@@ -780,6 +919,32 @@ def _build_yf_record_dict(
     da_yi = to_yi(da_raw)
     da_np = round(da_raw / np_raw * 100.0, 1) if (da_raw is not None and np_raw and np_raw > 0) else None
 
+    pretax_raw = m.get("pretax_raw")
+    tax_prov_raw = m.get("tax_prov_raw")
+    tax_rate_calc = m.get("tax_rate_calc")
+    if pretax_raw and pretax_raw > 0 and tax_prov_raw is not None:
+        eff_tax_pct = tax_prov_raw / pretax_raw * 100.0
+    elif tax_rate_calc is not None:
+        eff_tax_pct = tax_rate_calc * 100.0 if tax_rate_calc <= 1.0 else tax_rate_calc
+    else:
+        eff_tax_pct = None
+
+    interest_in_ocf: bool | None = None if market == "HK" else True
+    lease_yi = to_yi(m.get("lease_abs")) if m.get("lease_abs") is not None else 0.0
+    fcf_cal = compute_fcf_calibers(
+        to_yi(ocf_raw),
+        to_yi(capex_abs),
+        interest_exp=to_yi(m.get("int_exp_raw")),
+        tax_rate_pct=eff_tax_pct,
+        lease_cash=lease_yi,
+        np_total=to_yi(m.get("np_total_raw")),
+        np_parent=np_yi,
+        sbc=to_yi(m.get("sbc_raw")),
+        interest_in_ocf=interest_in_ocf,
+    )
+    if m.get("lease_abs") is None and market == "HK":
+        fcf_cal["flags"].append("租赁本金缺失（按0近似，待核查）")
+
     return {
         "period": period,
         "is_annual": is_annual,
@@ -811,6 +976,11 @@ def _build_yf_record_dict(
         "ocf_yi": to_yi(ocf_raw),
         "capex_yi": to_yi(capex_abs),
         "fcf_yi": to_yi(fcf_raw),
+        "fcff_proxy_yi": fcf_cal["fcff_proxy"],
+        "fcfe_proxy_yi": fcf_cal["fcfe_proxy"],
+        "owner_fcf_yi": fcf_cal["owner_fcf"],
+        "parent_share": fcf_cal["parent_share"],
+        "fcf_flags": fcf_cal["flags"],
         "ocf_np_ratio_pct": round(ocf_raw / np_raw * 100.0, 1) if (ocf_raw is not None and np_raw and np_raw != 0) else None,
         "da_yi": da_yi,
         "da_np_ratio_pct": da_np,
@@ -1008,6 +1178,13 @@ def fetch_yfinance_records(
                     "fcf_raw": None,
                     "da_raw": _sum_required_4([x["da_raw"] for x in q4_metrics]),
                     "buyback_raw": _sum_required_4([x["buyback_raw"] for x in q4_metrics]),
+                    "np_total_raw": _sum_required_4([x["np_total_raw"] for x in q4_metrics]),
+                    "int_exp_raw": _sum_optional([x["int_exp_raw"] for x in q4_metrics]),
+                    "pretax_raw": _sum_required_4([x["pretax_raw"] for x in q4_metrics]),
+                    "tax_prov_raw": _sum_required_4([x["tax_prov_raw"] for x in q4_metrics]),
+                    "tax_rate_calc": m0.get("tax_rate_calc"),
+                    "sbc_raw": _sum_optional([x["sbc_raw"] for x in q4_metrics]),
+                    "lease_abs": _sum_optional([x["lease_abs"] for x in q4_metrics]),
                 }
                 if ttm_m["ocf_raw"] is not None and ttm_m["capex_abs"] is not None:
                     ttm_m["fcf_raw"] = ttm_m["ocf_raw"] - ttm_m["capex_abs"]
@@ -1024,18 +1201,18 @@ def fetch_yfinance_records(
                     ttm_m["rev_yoy"] = None
                     ttm_m["np_yoy"] = None
 
-                records.append(_build_yf_record_dict(f"{latest_q_str} (TTM)", False, True, ttm_m))
+                records.append(_build_yf_record_dict(f"{latest_q_str} (TTM)", False, True, ttm_m, market=market))
             else:
                 q_prev = q_cols[1] if len(q_cols) > 1 else None
                 qm = _extract_yf_row_metrics(q_inc, q_bs, q_cf, q_cols[0], q_prev)
-                records.append(_build_yf_record_dict(f"{latest_q_str} (单季)", False, False, qm))
+                records.append(_build_yf_record_dict(f"{latest_q_str} (单季)", False, False, qm, market=market))
 
     annual_records: list[dict[str, Any]] = []
     for idx_c, col in enumerate(sorted_cols):
         p_str = pd.Timestamp(col).strftime("%Y-%m-%d")
         prev_col = sorted_cols[idx_c + 1] if idx_c + 1 < len(sorted_cols) else None
         m = _extract_yf_row_metrics(inc, bs, cf, col, prev_col)
-        rec = _build_yf_record_dict(p_str, True, False, m)
+        rec = _build_yf_record_dict(p_str, True, False, m, market=market)
         if prev_col is not None and m["eq_raw"] is not None and m["eq_raw"] > 0:
             eq_prev = _extract_yf_row_metrics(inc, bs, cf, prev_col)["eq_raw"]
             if eq_prev is not None and eq_prev > 0 and m["np_raw"] is not None:
@@ -1390,6 +1567,26 @@ def build_checklist_signals(data: dict[str, Any], rf: float | None) -> list[str]
     if latest_full and latest_full.get("fcf_yi") is not None and latest_full["fcf_yi"] < 0:
         signals.append("⚠️ **[C2 自由现金流转负]**：最近完整周期 FCF 为负，需区分扩张性 CapEx 还是主业失血。")
 
+    # FCF caliber gap warning (exempt financials where OCF includes deposits/float)
+    stock_name = str(data.get("name") or "")
+    is_financial = any(
+        kw in stock_name for kw in ("银行", "保险", "证券", "信托", "人寿", "财险", "Bank", "Insurance", "Financial")
+    ) or (
+        latest_ann is not None
+        and latest_ann.get("gross_margin_pct") is None
+        and latest_ann.get("debt_ratio_pct") is not None
+        and latest_ann["debt_ratio_pct"] > 80.0
+    )
+    if not is_financial and latest_ann is not None:
+        fcf_headline = latest_ann.get("fcf_yi")
+        owner_fcf = latest_ann.get("owner_fcf_yi")
+        if fcf_headline is not None and fcf_headline > 0 and owner_fcf is not None:
+            ratio = owner_fcf / fcf_headline
+            if ratio < 0.8:
+                signals.append(
+                    f"⚠️ **[FCF 口径缺口]**：股东 FCF（`{fmt_num(owner_fcf)}`）仅为表观 FCF（`{fmt_num(fcf_headline)}`）的 `{ratio * 100:.1f}%`（SBC/少数股东/利息/租赁拖累），FCFE 估值禁用表观 FCF。"
+                )
+
     # Volatility / Sleep-filter soft warning
     max_dd_1y = data.get("max_dd_1y_pct")
     max_dd_5y = data.get("max_dd_5y_pct")
@@ -1709,19 +1906,28 @@ def render_markdown(payload: dict[str, Any]) -> str:
     lines.extend(
         [
             "",
-            f"## 4. 真金白银（OCF / CapEx / FCF）、折旧与研发/回购（单位：{unit_lbl} / 亿股）",
+            f"## 4. 真金白银（OCF / CapEx / FCF 三口径）、折旧与研发/回购（单位：{unit_lbl} / 亿股）",
             "",
-            "| 报告期 | 经营现金流 OCF | CapEx | **自由现金流 FCF** | 净现比 | 折旧摊销 D&A (占净利) | 研发费用 / 开发支出 | 股票回购 | 期末总股本 |",
-            "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+            "| 报告期 | 经营现金流 OCF | CapEx | **表观 FCF** | FCFF 代理 | FCFE 代理 | **股东 FCF（归母−SBC）** | 净现比 | 折旧摊销 D&A (占净利) | 研发费用 / 开发支出 | 股票回购 | 期末总股本 |",
+            "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
         ]
     )
+    fcf_flag_notes: list[str] = []
     for r in d["records"]:
         da_str = f"{fmt_num(r.get('da_yi'))}" + (f" ({fmt_pct(r.get('da_np_ratio_pct'), 1)})" if r.get("da_np_ratio_pct") is not None else "")
         rd_str = fmt_num(r.get("rd_yi")) + (f" / {fmt_num(r['dev_exp_yi'])}" if r.get("dev_exp_yi") is not None else "")
         lines.append(
             f"| {r['period']} | {fmt_num(r['ocf_yi'])} | {fmt_num(r['capex_yi'])} | **{fmt_num(r['fcf_yi'])}** | "
+            f"{fmt_num(r.get('fcff_proxy_yi'))} | {fmt_num(r.get('fcfe_proxy_yi'))} | **{fmt_num(r.get('owner_fcf_yi'))}** | "
             f"{fmt_pct(r['ocf_np_ratio_pct'], 1)} | {da_str} | {rd_str} | {fmt_num(r.get('buyback_yi'))} | {fmt_num(r['shares_yi'])} |"
         )
+        for fl in r.get("fcf_flags") or []:
+            if fl not in fcf_flag_notes:
+                fcf_flag_notes.append(fl)
+    flag_suffix = f" ｜ 本标的口径备注：{'；'.join(fcf_flag_notes)}" if fcf_flag_notes else ""
+    lines.append(
+        f"\n> **FCF 三口径说明**：FCFE 估值应优先采用**股东 FCF（归母−SBC）**；FCFF 估值采用 FCFF 代理并须配合 `--net-debt` 与 `--minority`（均不加回净借款，保守稳态口径；金融股不适用）。{flag_suffix}"
+    )
 
     if d.get("dividends"):
         lines.extend(["", "**近期现金分红记录**：" + "；".join(f"{x['notice_date']} 每股 {x['dps']} 元（{x['status']}）" for x in d["dividends"][:5])])

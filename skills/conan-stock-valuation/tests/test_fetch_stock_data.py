@@ -245,6 +245,62 @@ class FetchTests(unittest.TestCase):
         )
         self.assertIn('波动与睡眠友好', sigs_low)
 
+    def test_fcf_calibers_cas(self):
+        res = f.compute_fcf_calibers(
+            100.0, 40.0,
+            interest_exp=10.0, tax_rate_pct=25.0, lease_cash=5.0,
+            np_total=50.0, np_parent=40.0, interest_in_ocf=False,
+        )
+        self.assertEqual(res['fcff_proxy'], 60.0)
+        self.assertEqual(res['fcfe_proxy'], 47.5)
+        self.assertEqual(res['parent_share'], 0.8)
+        self.assertEqual(res['owner_fcf'], 38.0)
+
+    def test_fcf_calibers_gaap_sbc(self):
+        res = f.compute_fcf_calibers(
+            100.0, 40.0,
+            interest_exp=10.0, tax_rate_pct=21.0, lease_cash=0.0,
+            np_total=50.0, np_parent=50.0, sbc=12.0, interest_in_ocf=True,
+        )
+        self.assertEqual(res['fcff_proxy'], 67.9)
+        self.assertEqual(res['fcfe_proxy'], 60.0)
+        self.assertEqual(res['owner_fcf'], 48.0)
+
+    def test_fcf_calibers_missing_fields(self):
+        res = f.compute_fcf_calibers(
+            100.0, 40.0,
+            interest_exp=10.0, tax_rate_pct=25.0, lease_cash=0.0,
+            np_total=None, np_parent=40.0, interest_in_ocf=False,
+        )
+        self.assertIsNone(res['parent_share'])
+        self.assertIsNone(res['owner_fcf'])
+        self.assertTrue(any('待核查' in fl for fl in res['flags']))
+
+    def test_fcf_calibers_hk_ifrs_and_financial_exempt(self):
+        res = f.compute_fcf_calibers(
+            100.0, 40.0,
+            interest_exp=10.0, tax_rate_pct=16.5, lease_cash=5.0,
+            np_total=50.0, np_parent=45.0, sbc=5.0, interest_in_ocf=None,
+        )
+        self.assertEqual(res['fcff_proxy'], 60.0)
+        self.assertEqual(res['fcfe_proxy'], 55.0)
+        self.assertEqual(res['owner_fcf'], 44.5)
+        self.assertTrue(any('IFRS' in fl for fl in res['flags']))
+
+        # Non-financial triggers FCF gap warning
+        sigs_tech = '\n'.join(f.build_checklist_signals({
+            'market': 'US', 'symbol': 'ADBE', 'name': 'Adobe Inc.',
+            'records': [{'is_annual': True, 'is_ttm': False, 'fcf_yi': 100.0, 'owner_fcf_yi': 70.0}],
+        }, None))
+        self.assertIn('FCF 口径缺口', sigs_tech)
+
+        # Financial is exempt from FCF gap warning
+        sigs_bank = '\n'.join(f.build_checklist_signals({
+            'market': 'A', 'symbol': '600036', 'name': '招商银行',
+            'records': [{'is_annual': True, 'is_ttm': False, 'fcf_yi': 100.0, 'owner_fcf_yi': 50.0}],
+        }, None))
+        self.assertNotIn('FCF 口径缺口', sigs_bank)
+
 
 if __name__ == '__main__':
     unittest.main()
