@@ -93,3 +93,25 @@
   - ✅ 已创建 [.agents/skills/conan-radar/SKILL.md](.agents/skills/conan-radar/SKILL.md)，与中游 `conan-stock-valuation`、下游 `conan-patrol` 物理与逻辑解耦，正式闭环三段式投研流水线。
 - [x] **7.6 跨市场原型轨适配（A 股 & 港股通差异化参数，写入 `funnels.yaml`）**：
   - ✅ 已在 [reports/monitor/funnels.yaml](reports/monitor/funnels.yaml) 补齐 `a_archetype_funnels`（A 股 100~120亿 CNY 市值、硬制造营利 ≥10%~12%、有息债/商誉/3年净现比排雷）与 `hk_archetype_funnels`（港股通 ≥200亿 HKD、PE 更严、FCF 率 ≥6% 补偿流动性折价与 20% 红利税），并在 `evaluate_single_archetype_case()` 及 `--calibrate` 中完成跨市场验真。
+
+---
+
+## Phase 8：v1.9 回测闭环与预登记评估里程碑（2027-05 ~ 2027-11）
+
+> **评估铁律**：所有调参门槛与样本外切分规则已冻结于 [柯南框架 v1.9 预登记评估与反过拟合协议（冻结版）](docs/EVALUATION_PROTOCOL_v1.9.md)，在客观真值落地前严禁后视调参。
+
+- [x] **8.0 回测底座防偏差升级（`v1.9.3` 已落地）**：
+  - ✅ `reports/monitor/ledger_backtest.py` 已升级为**不复权价判定买卖点触发**（防高息股前复权误触发）+ **含息复权价算收益** + **按 `(symbol, quarter)` 去重保留每季最后一篇**（防多版本重复计权）+ 新增 **`verdict_zone`** 与 **`framework_version`（`<=1.8` 对照组 vs `>=1.9` 样本外）** 切分表。
+- [ ] **8.1 [2027-05 · FY2026 年报后] 首次基本面预测误差评估**：
+  - 持仓与击球区标的补齐 `fwd_*` 后运行 `python3 reports/monitor/forecast_scorecard.py`；
+  - 仅当某护城河/行业分组 `n ≥ 8` 且同号 Bias `|bias| > 10%` 时，在 `qualitative-moat.md` 增加预测折扣提示，否则保持不动。
+- [ ] **8.2 [2027-07 起每季] `shadow.garp` 影子观察轨评估**：
+  - 检查 `reports/monitor/shadow_hits.jsonl` 运行 ≥2 季后的样本外表现；仅当 `n ≥ 10` 且命中日后 6M 超额收益中位数 `> 0` 时，提交拍板转为守正复利轨 OR 分支。
+- [ ] **8.3 [2027-11 起每季] 12M 前瞻收益与买卖点命中回测**：
+  - 运行 `uv run reports/monitor/ledger_backtest.py`，重点检视 `framework_version >= 1.9` 样本外记录按 `verdict_zone` 分组的超额收益与胜率；
+  - 仅当某护城河组 `n ≥ 20` 且 `低估配置` 组连续 2 期超额胜率 `< 50%` 时，才讨论微调 `ladder` 倍数 `±0.02`。
+- [ ] **8.4 [2027-11 年度复盘] 错失大牛股两桶复盘（屏蔽小票/亏损妖股）**：
+  - 先过体量与真业绩过滤阀（A 股期初市值 ≥150亿 / 港股 ≥200亿 HKD / 美股 S&P 500，且 `净利润 > 0`、`净利润同比 > 0`、12M 涨幅 ≥50%），再分两桶归因：
+    - **A 桶（漏斗未抓到）**：从未进过同期 `funnel_history.jsonl` → 查首个未通过指标，分辨结构缝隙 vs 不可预测黑马；
+    - **B 桶（漏斗抓到但被放进 `pass_list.yaml`）**：复盘 ROI 最高的一桶，回看当时 `reason` 检验是估值纪律正确还是护城河误判。
+
