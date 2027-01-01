@@ -575,6 +575,99 @@ class ValuationCalcTests(unittest.TestCase):
         self.assertTrue(rev_mid["mid_year"])
         self.assertTrue(any("基准率提示" in w for w in rev_mid["warnings"]))
 
+    def test_ladder_verdict_mapping(self):
+        # neutral=100, moat=复利A -> tiers 77/88/100/123/137, mid=(88+100)/2=94, 1.10*100=110
+        cases = [
+            (85, "低估配置"),
+            (92, "合理偏悲观"),
+            (96, "合理观望"),
+            (109, "合理观望"),
+            (111, "偏贵等待"),
+            (130, "偏贵等待"),
+        ]
+        for price, expected in cases:
+            res = self.cli("ladder", "--neutral", 100, "--moat", "复利A", "--price", price)
+            self.assertEqual(res["verdict_derived"], expected, f"price={price}")
+            self.assertEqual(res["verdict_final"], expected, f"price={price}")
+
+    def test_ladder_verdict_override_requires_reason(self):
+        self.rejects(
+            ["ladder", "--neutral", 100, "--moat", "复利A", "--price", 85, "--verdict-override", "排雷Pass"],
+            "verdict-reason",
+        )
+        ov = self.cli(
+            "ladder", "--neutral", 100, "--moat", "复利A", "--price", 85,
+            "--verdict-override", "合理观望", "--verdict-reason", "触发证伪信号",
+        )
+        self.assertEqual(ov["verdict_derived"], "低估配置")
+        self.assertEqual(ov["verdict_final"], "合理观望")
+        self.assertEqual(ov["verdict_override_reason"], "触发证伪信号")
+
+    def test_batch_cyclical_requires_normalized(self):
+        spec_warn = {
+            "moat": "周期A",
+            "runs": [
+                {"id": "d1", "cmd": "dcf", "args": {"mode": "forward", "basis": "fcfe", "fcf": 100, "r": 9.0, "g": 2.0, "shares": 10}},
+            ],
+        }
+        proc = subprocess.run(
+            [sys.executable, "-B", str(SCRIPT), "batch", "--spec", "-", "--format", "json"],
+            input=json.dumps(spec_warn), capture_output=True, text=True, encoding="utf-8", timeout=10,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        res = json.loads(proc.stdout)
+        self.assertTrue(any("周期A 中性锚未使用正常化利润" in w for w in res["warnings"]))
+
+        spec_ok_cyc = {
+            "moat": "周期A",
+            "runs": [
+                {"id": "c1", "cmd": "cyclical", "args": {"prices": "60,70,80", "unit-cost": 40, "volume": 10, "tax-rate": 25, "shares": 10, "pes": "8,10,12"}},
+            ],
+        }
+        proc2 = subprocess.run(
+            [sys.executable, "-B", str(SCRIPT), "batch", "--spec", "-", "--format", "json"],
+            input=json.dumps(spec_ok_cyc), capture_output=True, text=True, encoding="utf-8", timeout=10,
+        )
+        res2 = json.loads(proc2.stdout)
+        self.assertFalse(any("周期A 中性锚未使用正常化利润" in w for w in res2["warnings"]))
+
+        spec_ok_norm = {
+            "moat": "周期A",
+            "runs": [
+                {"id": "d1", "cmd": "dcf", "normalized": True, "args": {"mode": "forward", "basis": "fcfe", "fcf": 100, "r": 9.0, "g": 2.0, "shares": 10}},
+            ],
+        }
+        proc3 = subprocess.run(
+            [sys.executable, "-B", str(SCRIPT), "batch", "--spec", "-", "--format", "json"],
+            input=json.dumps(spec_ok_norm), capture_output=True, text=True, encoding="utf-8", timeout=10,
+        )
+        res3 = json.loads(proc3.stdout)
+        self.assertFalse(any("周期A 中性锚未使用正常化利润" in w for w in res3["warnings"]))
+
+    def test_exp_return_golden_and_defaults(self):
+        res = self.cli(
+            "exp-return", "--price", 80, "--neutral", 100, "--iv-growth", 6,
+            "--div-yield", 2, "--years", 3, "--hurdle", 8,
+        )
+        self.assertAlmostEqual(res["exp_irr_pct"], 16.19, delta=0.01)
+        self.assertAlmostEqual(res["excess_pct"], 8.19, delta=0.01)
+        self.assertFalse(res["used_default_growth"])
+        self.assertIn("不是预测", res["assumption_note"])
+
+        # price >= neutral * (1+g)^Y -> exp_irr <= dy
+        high_p = self.cli(
+            "exp-return", "--price", 125, "--neutral", 100, "--iv-growth", 6,
+            "--div-yield", 2, "--years", 3, "--hurdle", 8,
+        )
+        self.assertLessEqual(high_p["exp_irr_pct"], 2.0)
+        self.assertLess(high_p["excess_pct"], 0.0)
+
+        # Default growth by moat
+        dflt = self.cli("exp-return", "--price", 80, "--neutral", 100, "--moat", "复利A", "--div-yield", 2)
+        self.assertTrue(dflt["used_default_growth"])
+        self.assertEqual(dflt["iv_growth_pct"], 5.0)
+        self.assertTrue(any("默认增速" in f for f in dflt["flags"]))
+
 
 if __name__ == "__main__":
     unittest.main()

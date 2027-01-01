@@ -52,7 +52,7 @@ description: 一键执行柯南框架 A 股实战组合与观察池深度巡检�
 - 附上可点击链接：
   - 可视化看板：`<MONITOR_DIR>/dashboard.html`
   - 巡检简报：`<MONITOR_DIR>/latest_brief.md`
-- **月度台账回测与财报季预测记分卡**：每月首次巡检时，先运行 `python3 "<MONITOR_DIR>/ledger_backfill.py"` 刷新 `ledger.jsonl`，再运行 `uv run "<MONITOR_DIR>/ledger_backtest.py"` 并附上回测看板链接 `<MONITOR_DIR>/ledger_backtest.md`；每年 **4 月底 / 8 月底 / 10 月底**财报季首次巡检时，额外运行 `python3 "<MONITOR_DIR>/forecast_scorecard.py"` 并附上 `<MONITOR_DIR>/forecast_scorecard.md`（若尚无已披露 `fwd_fy` 样本则跳过）。
+- **月度台账回测与财报季惰性重估清单**：每月首次巡检运行 `ledger_backfill.py` + `ledger_backtest.py`；每年 **2/15（美股Q4/港股年报前）及 5/1、9/1、11/1（A股财报季）** 首次巡检依次运行 `forecast_scorecard.py --triggers` → `quarterly_queue.py`，巡检回复**只展示 `quarterly_queue.md` 硬上限内条目**，其余以链接附后（未触发 = 中性锚不动）。
 - **财报/异动复评自动分流推荐（`update` vs `deep`）**：若发现核心池或一级/二级池标的披露新财报、重大公告或价格大幅异动，按以下边界自动向用户推荐对应模式（绝不笼统全推全量重写）：
   - **推荐 `update`（≤2,000 字轻量复评，省 Token）**：仅披露常规一季报 / 半年报 / 三季报、常规分红回购落地，且未触发 🔴 红线、无商业模式/治理剧变、旧报告未满 6 个月；
   - **推荐 `deep`（全量重跑）**：满足以下任一条件——① 披露**正式年报**；② 触发 **🔴 证伪红线** 或重大并购/分拆/关税/高管剧变；③ 单季毛利/净利骤变 `>3pct`；④ 股价较旧报告涨跌 `>30%` 或砸穿买点下沿 / 冲进卖点区；⑤ 旧报告超 `6 个月` 或拟加仓至 `≥10%` 重仓前。

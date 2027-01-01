@@ -1,5 +1,11 @@
 # Conan Stock Valuation Skill — 变更日志
 
+## v1.9.0（2027-01-01｜结论确定性派生 + 注意力预算排序 + 周期A 正常化护栏）
+- **确定性 `verdict` 派生（`valuation_calc.py::ladder`）**：传入 `--price` 时按严格区间派生 `verdict_derived / verdict_final`（`低估配置 / 合理偏悲观 / 合理观望 / 偏贵等待`），新增 `--verdict-override` + 强制 `--verdict-reason` 拦截无理由漂移。
+- **期望回报排序子命令（`valuation_calc.py::exp-return`）**：零第三方依赖计算 3Y（及 5Y 敏感性）内在价值收敛期望年化与超额回报，支持按护城河保守缺省增速并显式披露“模型假设非预测”，已接入 `batch`（子命令总数 16）。
+- **周期A 正常化纪律审计（`valuation_calc.py::batch`）**：顶层 `moat == "周期A"` 且未含 `cyclical` 或 `normalized: true` 标记时自动输出周期顶低 PE 告警。
+- **文档与协议**：同步更新 `SKILL.md`（净增 +202 B）、`docs/MODEL_GUIDE.md`、新建 `docs/USER_MANUAL_v1.9.md`、`docs/EVALUATION_PROTOCOL_v1.9.md` 与 `docs/IMPROVEMENT_AUDIT_v1.9.md`；离线单元测试扩充至 **37/37 PASS**。
+
 ## v1.8.1（2026-12-30｜红筹 28% 红利税口径修复 + 附注排雷与分行业精准微调）
 - **来源**：大作手柯南 `068`–`073`（12-15~12-30）+ 跨源精选审计（虎说吧 9 期 / 互联网老登 3 期 / 一天看懂一家公司 2B 补强），坚持“零膨胀 `SKILL.md`、全部下沉按需文档”。
 - **估值计算器 `scripts/valuation_calc.py`（`hk-yield`）**：新增 `--share-type {h-share,red-chip}`（默认 `h-share` 20%，`red-chip` 自动按 **28%** 扣税，支持 `--tax-rate` 显式覆盖），并在输出 JSON 与 Markdown 中新增 `breakeven_ah_premium_pct`（25.0% / 38.9%）与红利税口径提示；补齐离线单测。

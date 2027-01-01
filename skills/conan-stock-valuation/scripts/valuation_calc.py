@@ -1336,6 +1336,20 @@ LADDER_MULTIPLIERS: dict[str, dict[str, float]] = {
     "B": {"buy_low": 0.68, "buy_high": 0.79, "neutral": 1.00, "sell_low": 1.22, "sell_high": 1.48},
 }
 
+VERDICT_ENUMS = ("低估配置", "合理偏悲观", "合理观望", "偏贵等待", "排雷Pass")
+
+
+def derive_verdict_from_ladder(price: float, buy_high: float, neutral: float) -> str:
+    """Deterministic verdict derived strictly from price vs (buy_high, neutral)."""
+    mid = (buy_high + neutral) / 2.0
+    if price <= buy_high:
+        return "低估配置"
+    if price <= mid:
+        return "合理偏悲观"
+    if price <= neutral * 1.10:
+        return "合理观望"
+    return "偏贵等待"
+
 
 def cmd_ladder(args: argparse.Namespace) -> int:
     validate_numeric_args(args)
@@ -1345,6 +1359,8 @@ def cmd_ladder(args: argparse.Namespace) -> int:
         raise ValueError("--price must be > 0")
     if args.override and not (args.override_reason and args.override_reason.strip()):
         raise ValueError("--override requires a non-empty --override-reason")
+    if args.verdict_override and not (args.verdict_reason and args.verdict_reason.strip()):
+        raise ValueError("--verdict-override requires a non-empty --verdict-reason")
 
     base_mults = dict(LADDER_MULTIPLIERS[args.moat])
     if args.vol_flag:
@@ -1378,6 +1394,7 @@ def cmd_ladder(args: argparse.Namespace) -> int:
 
     eff_mults = {k: round(tiers[k] / tiers["neutral"], 4) for k in ("buy_low", "buy_high", "neutral", "sell_low", "sell_high")}
     zone: str | None = None
+    verdict_derived: str | None = None
     if args.price is not None:
         p = args.price
         if p < tiers["buy_low"]:
@@ -1392,6 +1409,10 @@ def cmd_ladder(args: argparse.Namespace) -> int:
             zone = "卖点区"
         else:
             zone = "卖点上方"
+        verdict_derived = derive_verdict_from_ladder(p, tiers["buy_high"], tiers["neutral"])
+
+    verdict_final: str | None = args.verdict_override if args.verdict_override else verdict_derived
+    verdict_reason: str | None = args.verdict_reason.strip() if args.verdict_reason else None
 
     payload: dict[str, Any] = {
         "model": "ladder",
@@ -1403,6 +1424,9 @@ def cmd_ladder(args: argparse.Namespace) -> int:
         "override_reason": args.override_reason.strip() if args.override_reason else None,
         "price": round(args.price, 2) if args.price is not None else None,
         "zone": zone,
+        "verdict_derived": verdict_derived,
+        "verdict_final": verdict_final,
+        "verdict_override_reason": verdict_reason if args.verdict_override else None,
     }
     lines = [
         f"### 确定性 5 档买卖点阶梯（护城河 `{args.moat}`{' · 高波拉宽买点×0.95' if args.vol_flag else ''}）",
@@ -1412,7 +1436,12 @@ def cmd_ladder(args: argparse.Namespace) -> int:
         f"- **倍数**：`{eff_mults['buy_low']:.2f}x / {eff_mults['buy_high']:.2f}x / 1.00x / {eff_mults['sell_low']:.2f}x / {eff_mults['sell_high']:.2f}x`",
     ]
     if zone is not None:
-        lines.append(f"- **现价定位**：`{args.price:.2f}` → **`{zone}`**")
+        v_note = f" → 结论 **`{verdict_final}`**"
+        if args.verdict_override and verdict_derived and args.verdict_override != verdict_derived:
+            v_note += f"（覆盖派生 `{verdict_derived}`，理由：{verdict_reason}）"
+        lines.append(f"- **现价定位**：`{args.price:.2f}` → **`{zone}`**{v_note}")
+    elif args.verdict_override:
+        lines.append(f"- **结论覆盖**：**`{verdict_final}`**（理由：{verdict_reason}）")
     if overridden:
         lines.append(f"- **人工覆盖**：`{', '.join(overridden)}` ｜ 理由：{payload['override_reason']}")
     if args.moat == "B":
@@ -1832,8 +1861,88 @@ def _summarize_batch_run(cmd: str, payload: dict[str, Any]) -> tuple[str, str]:
     if cmd == "ladder":
         t = payload.get("tiers", {})
         z = f" ({payload['zone']})" if payload.get("zone") else ""
-        return f"moat={payload.get('moat')} 中性={t.get('neutral')}", f"买`{t.get('buy_low')}~{t.get('buy_high')}` / 卖`{t.get('sell_low')}~{t.get('sell_high')}`{z}"
+        vf = f" → {payload['verdict_final']}" if payload.get("verdict_final") else ""
+        return f"moat={payload.get('moat')} 中性={t.get('neutral')}", f"买`{t.get('buy_low')}~{t.get('buy_high')}` / 卖`{t.get('sell_low')}~{t.get('sell_high')}`{z}{vf}"
+    if cmd == "exp-return":
+        return (
+            f"P={payload.get('price')} N={payload.get('neutral')} g={payload.get('iv_growth_pct')}% dy={payload.get('div_yield_pct')}%",
+            f"IRR `{payload.get('exp_irr_pct')}%` (超额 `{payload.get('excess_pct'):+.2f}%`)",
+        )
     return cmd, "OK"
+
+
+DEFAULT_IV_GROWTH_BY_MOAT: dict[str, float] = {
+    "S": 6.0,
+    "复利A": 5.0,
+    "分叉A": 3.0,
+    "周期A": 0.0,
+    "B": 0.0,
+}
+
+
+def cmd_exp_return(args: argparse.Namespace) -> int:
+    """3Y (plus 5Y sensitivity) expected annualized return to intrinsic value convergence."""
+    validate_numeric_args(args)
+    if args.price <= 0:
+        raise ValueError("--price must be > 0")
+    if args.neutral <= 0:
+        raise ValueError("--neutral must be > 0")
+    if args.years <= 0:
+        raise ValueError("--years must be > 0")
+
+    used_default_growth = False
+    if args.iv_growth is not None:
+        g_pct = float(args.iv_growth)
+    else:
+        g_pct = DEFAULT_IV_GROWTH_BY_MOAT.get(args.moat or "", 0.0)
+        used_default_growth = True
+
+    dy_pct = float(args.div_yield)
+    hurdle_pct = float(args.hurdle)
+    g = g_pct / 100.0
+    dy = dy_pct / 100.0
+
+    def _calc_irr(yrs: float) -> float:
+        future_iv = args.neutral * ((1.0 + g) ** yrs)
+        return ((future_iv / args.price) ** (1.0 / yrs) - 1.0 + dy) * 100.0
+
+    exp_irr = _calc_irr(args.years)
+    excess = exp_irr - hurdle_pct
+    exp_irr_5y = _calc_irr(5.0)
+    excess_5y = exp_irr_5y - hurdle_pct
+
+    flags: list[str] = []
+    if used_default_growth:
+        flags.append(f"默认增速({args.moat or '未指定'}={g_pct:.1f}%)")
+
+    assumption_note = f"假设 {args.years:g} 年内价格向（成长后的）中性价值收敛；这是模型假设，不是预测"
+    payload: dict[str, Any] = {
+        "model": "exp-return",
+        "price": round(args.price, 2),
+        "neutral": round(args.neutral, 2),
+        "iv_growth_pct": round(g_pct, 2),
+        "used_default_growth": used_default_growth,
+        "moat": args.moat,
+        "div_yield_pct": round(dy_pct, 2),
+        "years": args.years,
+        "hurdle_pct": round(hurdle_pct, 2),
+        "exp_irr_pct": round(exp_irr, 2),
+        "excess_pct": round(excess, 2),
+        "exp_irr_5y_pct": round(exp_irr_5y, 2),
+        "excess_5y_pct": round(excess_5y, 2),
+        "flags": flags,
+        "assumption_note": assumption_note,
+    }
+    flag_str = f" ｜ 标记：`{', '.join(flags)}`" if flags else ""
+    lines = [
+        f"### 期望年化回报排序测算（{args.years:g} 年收敛）",
+        "",
+        f"- **输入**：现价 `{args.price:.2f}` / 中性锚 `{args.neutral:.2f}` / 内在价值年增速 `{g_pct:.1f}%` / 股息率 `{dy_pct:.1f}%` / 门槛 `{hurdle_pct:.1f}%`{flag_str}",
+        f"- **{args.years:g} 年期望年化**：**`{exp_irr:.2f}%`**（超额回报 **`{excess:+.2f}%`**）",
+        f"- **5 年收敛敏感性**：`{exp_irr_5y:.2f}%`（超额 `{excess_5y:+.2f}%`）",
+        f"- *{assumption_note}*",
+    ]
+    return emit(payload, "\n".join(lines), args.format)
 
 
 def cmd_batch(args: argparse.Namespace) -> int:
@@ -1873,6 +1982,8 @@ def cmd_batch(args: argparse.Namespace) -> int:
                 ro_entry["fcf_basis"] = str(fcf_basis_tag)
             if g_override_reason:
                 ro_entry["g_override_reason"] = str(g_override_reason)
+            if item.get("normalized") is True:
+                ro_entry["normalized"] = True
             run_outputs.append(ro_entry)
             for w in sub_payload.get("warnings", []):
                 warnings.append(f"[{run_id}] {w}")
@@ -1924,6 +2035,16 @@ def cmd_batch(args: argparse.Namespace) -> int:
                 warnings.append(f"⚠️ [{ro['id']}] 折现率与 WACC 推导不一致 (FCFF 用 {r_val}% vs WACC {ref_wacc}%)。")
             elif basis == "fcfe" and ref_ke is not None and abs(float(r_val) - float(ref_ke)) > 0.5:
                 warnings.append(f"⚠️ [{ro['id']}] 折现率与 Ke 推导不一致 (FCFE 用 {r_val}% vs Ke {ref_ke}%)。")
+
+    # Cyclical-A normalization discipline audit
+    spec_moat = spec.get("moat") or (spec.get("meta") or {}).get("moat")
+    if spec_moat == "周期A":
+        has_normalized = any(
+            ("payload" in ro) and (ro.get("cmd") == "cyclical" or ro.get("normalized") is True)
+            for ro in run_outputs
+        )
+        if not has_normalized:
+            warnings.append("⚠️ 周期A 中性锚未使用正常化利润（cyclical/中枢口径），存在周期顶低PE幻觉风险")
 
     scenario_payload: dict[str, Any] | None = None
     if "scenario" in spec and spec["scenario"]:
@@ -2143,6 +2264,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_lad.add_argument("--price", type=float, default=None, help="Optional current share price to classify zone")
     p_lad.add_argument("--override", type=str, default=None, help="Comma-separated tier overrides (e.g. buy_low=75,buy_high=86)")
     p_lad.add_argument("--override-reason", type=str, default=None, help="Mandatory justification when --override is used")
+    p_lad.add_argument("--verdict-override", choices=list(VERDICT_ENUMS), default=None, help="Optional manual override of derived verdict")
+    p_lad.add_argument("--verdict-reason", type=str, default=None, help="Mandatory justification when --verdict-override is used")
     add_fmt(p_lad)
     p_lad.set_defaults(func=cmd_ladder)
 
@@ -2179,6 +2302,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_fade.add_argument("--price", type=float, default=None, help="Current share price")
     add_fmt(p_fade)
     p_fade.set_defaults(func=cmd_fade)
+
+    p_er = sub.add_parser("exp-return", help="Expected annualized return to neutral IV convergence for action ranking")
+    p_er.add_argument("--price", type=float, required=True, help="Current share price")
+    p_er.add_argument("--neutral", type=float, required=True, help="Neutral intrinsic value per share")
+    p_er.add_argument("--iv-growth", type=float, default=None, help="Base-case annual IV growth %% (optional; defaults conservatively by --moat)")
+    p_er.add_argument("--moat", choices=["S", "复利A", "分叉A", "周期A", "B"], default=None, help="Optional moat grade for conservative default IV growth")
+    p_er.add_argument("--div-yield", type=float, default=0.0, help="Dividend yield in %%")
+    p_er.add_argument("--years", type=float, default=3.0, help="Convergence horizon in years (default 3)")
+    p_er.add_argument("--hurdle", type=float, default=8.0, help="Required hurdle rate in %% (default 8)")
+    add_fmt(p_er)
+    p_er.set_defaults(func=cmd_exp_return)
 
     p_batch = sub.add_parser("batch", help="Execute multiple valuation runs from a JSON spec in one call")
     p_batch.add_argument("--spec", type=str, required=True, help="Path to batch JSON spec, or '-' to read from stdin")

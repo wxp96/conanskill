@@ -37,7 +37,7 @@ description: 柯南股票基本面与估值分析框架（Conan Stock Valuation�
 - **`quick`（默认 · 新票初筛，不自动写文件归档）**：≤6,000 字，直接在对话中输出：结论卡（含护城河 `S/复利A/周期A/分叉A/B` 与波动体检）→ 生意与当前交易预期（≤5 条）→ 排雷结论（只列触发项）→ `batch` 估值汇总表与赔率参考 → 5 档买卖点阶梯 → 3 条证伪信号 → 镜子测试。
   - **防噪音分流**：若结论为 **排雷 Pass**，或 **`周期A / 分叉A / B级` 且未进入买点区**（也非已持仓标的），直接结束不归档；记一行至 `reports/monitor/pass_list.yaml` 防重复研究，对非排雷 Pass 的标的**同步写入结构化 `moat_grade`、`buy_zone`、`fair_value`**（供 `monitor_scan.py` 后台静默扫价，未来暴跌砸进买点时自动弹窗提醒升级 `deep`）；**铁律：任何 `S 级` 严禁落入 `pass_list.yaml`**，`quick` 检出后必须升级 `deep` 归档并按市场永久驻留 `watchlist.yaml` 或 `study_watchlist.yaml`（除非后续财报复评降级且满足移出条件）。
   - **一键升级 `deep`**：若标的为 **`S 级 / 复利 A`**，或 **`周期A / 分叉A / B级` 已跌入买点拟下注（或已持仓待做年报分叉复核）**，文末主动询问用户是否“展开 `deep` 归档”——用户确认后直接复用本轮已拉取的财报与 `batch` 算账结果（**零重复取数、零重复算账**），补齐同行长表、正常化桥接、C3 尾部与对称双视角并落盘归档。
-- **`deep`（用户直接指定“深度/完整/deep”或由 `quick` 升级时）**：按第六节完整 6 节模板输出并归档至 `reports/<市场>/<代码>_<简称>/<YYYY-MM-DD>_柯南框架估值分析.md`，落盘后**必须自动完成三件事**：① 若该股未登记于 `reports/monitor/archive_meta.yaml`，补录其 `{sector, provisional_moat, note}`；② 运行 `.venv/bin/python reports/monitor/build_archive_index.py` 刷新 `reports/研究档案总览.md`；③ 同步登记 `reports/ledger.jsonl`（schema v2：`verdict` 须取 5 枚举之一，必填 `fwd_fy / fwd_rev_g_pct / fwd_np_yi / fcf_basis`，`fwd_fcf_yi` 可选；或运行 `ledger_backfill.py`）。
+- **`deep`（用户直接指定“深度/完整/deep”或由 `quick` 升级时）**：按第六节完整 6 节模板输出并归档至 `reports/<市场>/<代码>_<简称>/<YYYY-MM-DD>_柯南框架估值分析.md`，落盘后**必须自动完成三件事**：① 若该股未登记于 `reports/monitor/archive_meta.yaml`，补录其 `{sector, provisional_moat, note}`；② 运行 `.venv/bin/python reports/monitor/build_archive_index.py` 刷新 `reports/研究档案总览.md`；③ 同步登记 `reports/ledger.jsonl`（schema v3：`verdict` 由 `ladder --price` 派生，必填 `fwd_fy / fwd_rev_g_pct / fwd_np_yi / fcf_basis / iv_growth_pct / div_yield_pct / framework_version`，中性锚变动 `>5%` 须填 `neutral_change_reason` 且“股价变化”非合法理由）。
 - **`update`（常规季报轻量复评）**：≤2,000 字，仅输出“5 维论文漂移表 + 变化的财务/估值数字 + 更新后的买卖点”，新增日期文件，不重写未变化章节。**适用边界**：仅用于“核心逻辑未变、只换新一期常规季报数字”；凡遇**正式年报、重大黑天鹅/治理或商业模式剧变、单季毛利/净利骤变 >3pct、股价较旧报告涨跌 >30%、旧报告超 6 个月、框架大版本升级或准备重仓（≥10%）前**，必须强制升级为全量 **`deep`** 模式。
 
 ---
@@ -61,7 +61,7 @@ description: 柯南股票基本面与估值分析框架（Conan Stock Valuation�
    - **唯一中性锚口径铁律（严禁口径打架）**：全篇报告只能有一个**综合中性价值**（与报告头 5 档严格单调坐标完全一致）；单一模型产出统一称“`<模型名>基准测算值`”（如 `SOTP 15x 测算值`、`DCF 基准值`、`RIM 理论值`），并在 4.3 节显式交代如何由各模型收敛到最终综合中性锚。
    - **A+H 双重上市单报告双套锚铁律（严禁机械汇率照搬）**：A+H 标的只归档一份主报告、YAML 只维护一条记录，但**强制独立测算两套完整估值锚**——A 股（CNY：`buy_zone / fair_value / sell_zone`）与 H 股（HKD：`h_buy_zone / h_fair_value / h_sell_zone`）。单列「A/H 跨市场比价与双套买卖点对照卡」（A/H 现价、AH 溢价率及自身历史分位、`hk-yield` 扣 20% H 股 / 28% 红筹居民企业港股通红利税后股息率、结合该股结构性 AH 折价与离岸流动性溢价独立锚定的 H 股买点/中性/卖点，以及买 A/H 裁决）；严禁直接用 `A股锚 ÷ 汇率` 机械照搬到港股。
 6. **Step 6 · 分层结论、护城河挂钩买卖点、睡眠过滤器与镜子测试**
-   - 按资金目的分层（稳健收息 / 困境反转 / 景气成长 / 回避），**5 档买卖点由 `ladder` 生成并硬校验严格单调**（高息/周期股偏离须写 `--override-reason`），挂钩 `S / 复利A / 周期A / 分叉A / B` 仓位上限与中性价值卖出纪律（详见 `qualitative-moat.md` §2.2–2.3）。
+   - 按资金目的分层（稳健收息 / 困境反转 / 景气成长 / 回避），**5 档买卖点与 `verdict` 由 `ladder --price` 派生并硬校验严格单调**（高息/周期股或结论覆盖须写 `--override-reason` / `--verdict-reason`；`周期A` 须用正常化利润口径），挂钩 `S / 复利A / 周期A / 分叉A / B` 仓位上限与中性价值卖出纪律（详见 `qualitative-moat.md` §2.2–2.3）。
    - 若 `fetch_stock_data.py` 触发 **`高波提示`**（1Y 回撤 `>45%` 或年化波动 `≥55%`，20cm 板块 `>35%` / `≥45%`）：`周期A/分叉A/B级` 压至 `≤5%` 或跳过，`S级/复利A` 保留上限但拉宽分批间距。
    - 拟买/持有标的附 **5 句话镜子测试**；新报告落盘后向 `reports/ledger.jsonl` 追加一行结构化台账记录（便于回测追踪）。
 
@@ -97,7 +97,7 @@ description: 柯南股票基本面与估值分析框架（Conan Stock Valuation�
 ## 按需查阅参考文档与工具（Progressive Disclosure）
 
 - **自动取数脚本**：`uv run <SKILL_DIR>/scripts/fetch_stock_data.py --symbol <CODE> [--peers <P1,P2>]`
-- **确定性估值计算器（含 `batch` / `ladder` / `wacc` / `scenario` / `rim` / `pev` / `fade` 等 15 子命令）**：`python3 <SKILL_DIR>/scripts/valuation_calc.py --help`（批量示例见 `templates/batch_spec_example.json`）
+- **确定性估值计算器（含 `batch` / `ladder` / `exp-return` / `wacc` / `scenario` / `rim` / `pev` / `fade` 等 16 子命令）**：`python3 <SKILL_DIR>/scripts/valuation_calc.py --help`（批量示例见 `templates/batch_spec_example.json`）
 - **分行业矩阵索引（每次只读 1 个分文件）**：[references/industry-matrix.md](references/industry-matrix.md)
 - **定量模型、WACC 自洽、护栏与择时规则**：[references/valuation-models.md](references/valuation-models.md)
 - **护城河 S/A/B 定级、管理层体检、逆向翻车与论文漂移**：[references/qualitative-moat.md](references/qualitative-moat.md)
