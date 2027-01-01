@@ -64,6 +64,6 @@ uv run --offline --no-project --with akshare --with yfinance --with pandas --wit
 
 ## 三、Agent 解读与半自动交付纪律
 
-1. **只推 `quarterly_queue.md` 第 ④ 区 Top-K**：三份漏斗文档顶部含去重候选总表与末尾 `🔍 数据缺失复核`，Agent 解读时**只主动推荐 `quarterly_queue.md` 第 ④ 区的 Top-K（A3/美2/港2）**，其余 `🆕 未研` 留在总表供查不主动推；
+1. **全量去重总表 + 本季进度透视（不截断 Top-K）**：三份漏斗文档顶部含去重候选总表（标注 `本季进度：🟢本季已研 / 🟡上季已研 / ⚪旧研 / 🆕未研`、`所在池/护城河`、`入围(总/连)` 与综合分）及末尾 `🔍 数据缺失复核`，供用户自主挑选 `quick / update / deep`（已关闭 Top-K 截断）；
 2. **绝不把漏斗命中当买点**：明确提示“漏斗只抓财务形似，是否能买必须过 `conan-stock-valuation` 排雷与行业总开关核验”；
 3. **两段式单真相源闭环（已废弃独立待研清单）**：所有候选状态直接沉淀在三份漏斗文档（由 `reports/` + `pass_list.yaml` 自动驱动，不再维护额外待研清单）；询问用户挑哪 1~3 只启动 `conan-stock-valuation` 默认 **`quick` 初筛**（过关再一键升级 `deep` 归档），未达买点或淘汰标的直接写入 `pass_list.yaml` 并 `--refresh-inbox` 自动打标。
